@@ -1,0 +1,9 @@
+{
+  "title": "Neuralese-SDK v3.0.0: Unified 10-Layer Post-Language AI Decalogy Rust Engine, Safetensors Executor, MCP Server & HTTP Firewall Proxy",
+  "upload_type": "software",
+  "license": "MIT",
+  "version": "3.0.0",
+  "publication_date": "2026-12-15",
+  "creators": [{"name": "Song Nguyệt"}],
+  "keywords": ["neuralese", "post-language-ai", "safetensors", "mcp-server", "rust", "firewall-proxy"]
+}

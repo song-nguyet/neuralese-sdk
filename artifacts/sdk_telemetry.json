@@ -1,8 +1,10 @@
 {
-  "sdk": "NEURALESE-SDK v1.0.0 Unified 7-Layer Post-Language AI Rust Core & Native MCP Server",
-  "runtime_ms": 3.35,
+  "sdk": "NEURALESE-SDK v3.0.0 Unified 10-Layer Decalogy Rust Core, Safetensors Engine, MCP & HTTP Proxy",
+  "runtime_ms": 2.28,
   "mcp_jsonrpc_self_test_ok": true,
-  "heptalogy_7layer_audit": {
+  "http_proxy_v3_self_test_ok": true,
+  "all_ten_decalogy_layers_certified": true,
+  "decalogy_10layer_audit": {
     "num_packets": 64,
     "latent_dim": 128,
     "principal_rank": 64,
@@ -36,6 +38,18 @@
       "post_lindblad_chsh_bell": 1.414214,
       "fisher_rao_belief_distance": 0.078360
     },
-    "all_seven_layers_certified": true
+    "layer8_yang_mills_rg": {
+      "so3_gauge_invariance_error": 0.000e0,
+      "rg_5octave_uv_stego_suppression_pct": 100.0000
+    },
+    "layer9_ads_cft_mera": {
+      "isometric_mera_compression_x": 16.00,
+      "boundary_reconstruction_error": 1.784e-15
+    },
+    "layer10_category_topos_kan": {
+      "grothendieck_heyting_triples_verified": 729,
+      "heyting_violations": 0,
+      "simplicial_kan_horn_defect": 2.220e-16
+    }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "@context": "https://doi.org/10.5063/schema/codemeta-2.0",
+  "@type": "SoftwareSourceCode",
+  "name": "neuralese-sdk",
+  "version": "3.0.0",
+  "description": "Unified 10-Layer Post-Language AI Decalogy Rust CLI, Zero-Dep Safetensors Executor, Native MCP Server & Local HTTP Firewall Proxy.",
+  "license": "https://spdx.org/licenses/MIT.html",
+  "codeRepository": "https://github.com/song-nguyet/neuralese-sdk",
+  "programmingLanguage": ["Rust", "Python"]
+}

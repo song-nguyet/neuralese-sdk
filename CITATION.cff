@@ -1,19 +1,12 @@
 cff-version: 1.2.0
-message: "If you use Neuralese-SDK in your research or multi-agent systems, please cite this work."
-title: "Neuralese-SDK: Unified 7-Layer Post-Language AI Rust Engine, Native MCP Server, and Ollama/Safetensors Latent Firewall Bridge"
-version: 2.0.0
-date-released: 2026-12-15
-license: MIT
-url: "https://github.com/song-nguyet/neuralese-sdk"
-repository-code: "https://github.com/song-nguyet/neuralese-sdk"
+title: "Neuralese-SDK v3.0: Unified 10-Layer Post-Language AI Decalogy Rust Engine, Safetensors Runner, MCP Server & HTTP Firewall Proxy"
+message: "If you use Neuralese-SDK in your research or multi-agent infrastructure, please cite it below."
+type: software
 authors:
-  - alias: "song-nguyet"
-    name: "Song Nguyet Research Collective"
-keywords:
-  - neuralese
-  - model-context-protocol
-  - mcp-server
-  - ai-safety
-  - multi-agent-systems
-  - ollama
-  - safetensors
+  - name: "Song Nguyệt"
+    website: "https://song-nguyet.github.io/"
+version: "3.0.0"
+date-released: "2026-12-15"
+license: "MIT"
+repository-code: "https://github.com/song-nguyet/neuralese-sdk"
+url: "https://song-nguyet.github.io/neuralese-sdk/"
