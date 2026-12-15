@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neuralese-sdk"
-version = "1.0.0"
+version = "2.0.0"
 description = "Unified 7-Layer Post-Language AI SDK & Ollama/Safetensors Latent Firewall Bridge (@song-nguyet)"
 readme = "README.md"
 license = { text = "MIT" }

@@ -1,6 +1,6 @@
 [package]
 name = "neuralese-sdk-core"
-version = "1.0.0"
+version = "2.0.0"
 edition = "2021"
 license = "MIT"
 description = "Unified 7-Layer Post-Language AI Rust SDK & Native JSON-RPC 2.0 MCP Server (Stego-SSPJ, HoloNeuralese, AXIOM-SHARK, Sheaf H1, JKO Wasserstein-2, Koopman MFG, Quantum-Fisher Lindblad)"

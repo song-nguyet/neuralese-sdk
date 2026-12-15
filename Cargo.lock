@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "neuralese-cli"
-version = "1.0.0"
+version = "2.0.0"
 dependencies = [
  "neuralese-sdk-core",
 ]
 
 [[package]]
 name = "neuralese-sdk-core"
-version = "1.0.0"
+version = "2.0.0"

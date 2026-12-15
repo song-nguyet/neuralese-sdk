@@ -5,8 +5,8 @@
 \usepackage{graphicx}
 \usepackage[hidelinks]{hyperref}
 
-\title{\textbf{Neuralese-SDK v1.0: Unified 7-Layer Post-Language AI Rust Engine,\\Zero-Dependency Native MCP Server, and Ollama / Safetensors Bridge}}
-\author{Song Nguyet Research Collective (\texttt{@song-nguyet})\\ \texttt{https://github.com/song-nguyet/neuralese-sdk} --- Release \texttt{v1.0.0}}
+\title{\textbf{Neuralese-SDK v2.0: Unified Post-Language AI Rust Engine,\\Zero-Dependency Native MCP Server, and Local HTTP/1.1 Firewall Proxy}}
+\author{Song Nguyet Research Collective (\texttt{@song-nguyet})\\ \texttt{https://github.com/song-nguyet/neuralese-sdk} --- Release \texttt{v2.0.0}}
 \date{December 2026}
 
 \begin{document}
@@ -28,8 +28,8 @@ Given an arbitrary batch of continuous multi-agent hidden states $H \in \mathbb{
   \item \textbf{Quantum-Fisher Lindblad Guard:} Certifies Bell--CHSH non-locality suppression ($2.8284 \to 1.4142 \le 2.0$) under task-commuting GKSL Lindblad dephasing alongside exact Fisher--Rao Hellinger belief distances.
 \end{enumerate}
 
-\section{Native Zero-Dependency Rust MCP Server \& Telemetry}
-Running \texttt{neuralese-cli mcp-stdio} exposes four zero-dependency JSON-RPC~2.0 MCP tools (\texttt{neuralese\_audit\_heptalogy}, \texttt{neuralese\_sspj\_sanitize}, \texttt{neuralese\_fisher\_rao\_geodesic}, and \texttt{neuralese\_lindblad\_chsh\_guard}) directly to autonomous coding and research agents without requiring Node.js or Python runtimes.
+\section{Native Zero-Dependency Rust MCP Server, HTTP Proxy \& Telemetry}
+Running \texttt{neuralese-cli mcp-stdio} exposes four zero-dependency JSON-RPC~2.0 MCP tools (\texttt{neuralese\_audit\_heptalogy}, \texttt{neuralese\_sspj\_sanitize}, \texttt{neuralese\_fisher\_rao\_geodesic}, and \texttt{neuralese\_lindblad\_chsh\_guard}) directly to autonomous coding and research agents without requiring Node.js or Python runtimes. Complementarily, \texttt{neuralese-cli serve-proxy 127.0.0.1:17890} spawns a raw \texttt{TcpListener} HTTP/1.1 firewall gateway performing sub-millisecond \texttt{SSPJ} orthogonal sanitization (\texttt{POST /v1/audit-sanitize}) and upstream Ollama forwarding.
 
 \begin{figure}[h]
   \centering

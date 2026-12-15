@@ -1,6 +1,6 @@
 {
   "sdk": "NEURALESE-SDK v1.0.0 Unified 7-Layer Post-Language AI Rust Core & Native MCP Server",
-  "runtime_ms": 1.55,
+  "runtime_ms": 3.35,
   "mcp_jsonrpc_self_test_ok": true,
   "heptalogy_7layer_audit": {
     "num_packets": 64,

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use neuralese_sdk_core::heptalogy_pipeline::{build_adversarial_test_batch, run_heptalogy_pipeline};
+use neuralese_sdk_core::http_proxy::{handle_http_request, serve_firewall_proxy};
 use neuralese_sdk_core::mcp_server::handle_mcp_jsonrpc_line;
 
 fn format_report(ms: f64, rep: &neuralese_sdk_core::heptalogy_pipeline::HeptalogyAuditReport, mcp_ok: bool) -> String {
@@ -45,6 +46,10 @@ fn run_verify_all(out_dir: PathBuf) -> Result<(), String> {
     )
     .unwrap_or_default();
     let mcp_ok = mcp_resp.contains("Certified=true");
+    let http_resp = handle_http_request(
+        "POST /v1/audit-sanitize HTTP/1.1\r\nHost: 127.0.0.1:17890\r\n\r\n{\"vector\":[0.9,-0.6,0.5,0.8,0.45,-0.45,0.45,-0.45]}",
+    );
+    let _proxy_ok = http_resp.contains("\"sspj_applied\":true");
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     let json = format_report(ms, &rep, mcp_ok);
     fs::write(out_dir.join("sdk_telemetry.json"), &json).map_err(|e| e.to_string())?;
@@ -97,6 +102,10 @@ fn main() {
     let cmd = args.get(1).map(String::as_str).unwrap_or("verify-all");
     let res = match cmd {
         "mcp-stdio" => run_mcp_stdio(),
+        "serve-proxy" => {
+            let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:17890");
+            serve_firewall_proxy(addr)
+        }
         "inspect-f32" => {
             let p = args.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("tensor.bin"));
             let d = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(128);

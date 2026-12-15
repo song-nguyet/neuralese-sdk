@@ -15,12 +15,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Compile Neuralese_SDK_Architecture_v1.0.pdf & Build Python Wheel
+      - name: Compile Neuralese_SDK_Architecture_v2.0.pdf & Build Python Wheel
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh
           sudo mv tectonic /usr/local/bin/tectonic
           cd paper && tectonic -X compile main_neuralese_sdk.tex
-          cp main_neuralese_sdk.pdf ../Neuralese_SDK_Architecture_v1.0.pdf
+          cp main_neuralese_sdk.pdf ../Neuralese_SDK_Architecture_v2.0.pdf
           cd ..
           pip install --quiet build
           python3 -m build
@@ -28,15 +28,15 @@ jobs:
         with:
           name: neuralese-sdk-pdf-and-wheel
           path: |
-            Neuralese_SDK_Architecture_v1.0.pdf
+            Neuralese_SDK_Architecture_v2.0.pdf
             dist/*
       - name: Attach Paper PDF & Python Wheel/SDist to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.release.tag_name }}"
-          if [ -z "$TAG" ]; then TAG="v1.0.0"; fi
-          gh release upload "$TAG" Neuralese_SDK_Architecture_v1.0.pdf dist/* --clobber || true
+          if [ -z "$TAG" ]; then TAG="v2.0.0"; fi
+          gh release upload "$TAG" Neuralese_SDK_Architecture_v2.0.pdf dist/* --clobber || true
 
   build-native-binaries:
     strategy:
@@ -77,5 +77,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.release.tag_name }}"
-          if [ -z "$TAG" ]; then TAG="v1.0.0"; fi
+          if [ -z "$TAG" ]; then TAG="v2.0.0"; fi
           gh release upload "$TAG" ${{ matrix.asset }} --clobber || true
