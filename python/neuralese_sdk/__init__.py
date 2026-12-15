@@ -1,5 +1,5 @@
-"""Unified 7-Layer Post-Language AI Python SDK (`neuralese_sdk`)."""
+"""Unified 10-Layer Post-Language AI Decalogy Python SDK (`neuralese_sdk`)."""
 from .bridge import OllamaSafetensorsHeptalogyBridge
 
 __all__ = ["OllamaSafetensorsHeptalogyBridge"]
-__version__ = "1.0.0"
+__version__ = "3.0.0"

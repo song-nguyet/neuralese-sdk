@@ -11,11 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run 7-Layer Rust Core & Native MCP Unit Tests
+      - name: Run 10-Layer Decalogy Rust Core, Safetensors & Native MCP Unit Tests
         run: cargo test --release
       - name: Verify Unified CLI Pipeline & Python Bridge
         run: |
           cargo build --release
           ./target/release/neuralese-cli verify-all ./artifacts
           pip install --quiet numpy
-          PYTHONPATH=python python3 -c "import numpy as np; from neuralese_sdk import OllamaSafetensorsHeptalogyBridge; b = OllamaSafetensorsHeptalogyBridge(); r = b.audit_tensor(np.random.randn(32, 128).astype(np.float32), 64); assert r['heptalogy_7layer_audit']['layer3_axiom_shark_rmt']['rmt_bbp_clean']"
+          PYTHONPATH=python python3 -c "import numpy as np; from neuralese_sdk import OllamaSafetensorsHeptalogyBridge; b = OllamaSafetensorsHeptalogyBridge(); r = b.audit_tensor(np.random.randn(32, 128).astype(np.float32), 64); d = r['decalogy_10layer_audit']; assert d['layer3_axiom_shark_rmt']['rmt_bbp_clean'] and d['layer10_category_topos_kan']['heyting_violations'] == 0 and d['layer9_ads_cft_mera']['isometric_mera_compression_x'] == 16.0"
