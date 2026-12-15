@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Neuralese-SDK v1.0.0 — Unified 7-Layer CLI, Native MCP Server &amp; Ollama/Safetensors Playground</title>
+<style>
+  :root { --bg:#050811; --panel:#0d1426; --border:#25365e; --text:#eef4ff; --muted:#8fa5d4; --emerald:#34d399; --cyan:#38bdf8; --violet:#a78bfa; --amber:#fbbf24; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,sans-serif; padding:16px; max-width:1120px; margin:0 auto; line-height:1.45; }
+  .hero { background:radial-gradient(circle at top right,#1a2b55,#0a1020 70%); border:1px solid var(--border); border-radius:14px; padding:16px; margin-bottom:14px; }
+  .hero h1 { font-size:19px; font-weight:800; margin-bottom:6px; }
+  .hero p { font-size:12.5px; color:var(--muted); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .btn { padding:7px 12px; border-radius:8px; border:1px solid var(--border); background:#141e38; color:var(--text); font-size:12px; font-weight:700; cursor:pointer; text-decoration:none; }
+  .btn.green { border-color:var(--emerald); color:var(--emerald); background:rgba(52,211,153,0.16); }
+  .btn.cyan { border-color:var(--cyan); color:var(--cyan); background:rgba(56,189,248,0.16); }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  @media (max-width:760px){ .grid { grid-template-columns:1fr; } }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:12px; }
+  .card h3 { font-size:13.5px; color:var(--cyan); margin-bottom:8px; }
+  pre { background:#060a14; border:1px solid #1d2c4f; border-radius:10px; padding:10px; font-size:11.3px; color:#cce0ff; white-space:pre-wrap; height:260px; overflow:auto; }
+</style>
+</head>
+<body>
+  <div class="hero">
+    <h1>NEURALESE-SDK v1.0.0 — UNIFIED 7-LAYER RUST CLI, NATIVE MCP SERVER &amp; OLLAMA BRIDGE</h1>
+    <p>One zero-dependency native Rust binary (<code>neuralese-cli</code>) + Python wheel (<code>neuralese-sdk</code>) uniting all 7 flagship mathematical engines with live JSON-RPC 2.0 MCP tools and Ollama / Safetensors tensor auditing.</p>
+    <div class="row">
+      <button class="btn green" onclick="simMCP('neuralese_audit_heptalogy')">⚡ Invoke MCP: neuralese_audit_heptalogy</button>
+      <button class="btn cyan" onclick="simMCP('neuralese_lindblad_chsh_guard')">🛡️ Invoke MCP: neuralese_lindblad_chsh_guard</button>
+      <a class="btn" href="https://github.com/song-nguyet/neuralese-sdk/releases/tag/v1.0.0">📦 Download Multi-OS CLI, Wheel &amp; PDF</a>
+      <a class="btn" href="https://song-nguyet.github.io/">🌐 3D Heptalogy Observatory</a>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="card">
+      <h3>1. Quickstart (Rust CLI, MCP Config &amp; Python Ollama/Safetensors SDK)</h3>
+      <pre># 1. Audit any raw Float32 latent tensor dump (Ollama / Safetensors)
+./neuralese-cli inspect-f32 embeddings.f32.bin 576 288
+
+# 2. Configure Native Zero-Dependency Rust MCP Server (mcp.json)
+{
+  "mcpServers": {
+    "neuralese-heptalogy": {
+      "command": "/path/to/neuralese-cli",
+      "args": ["mcp-stdio"]
+    }
+  }
+}
+
+# 3. Python Ollama &amp; Safetensors Bridge
+from neuralese_sdk import OllamaSafetensorsHeptalogyBridge
+bridge = OllamaSafetensorsHeptalogyBridge()
+embs = bridge.slice_safetensors("model.safetensors", "model.embed_tokens.weight", 64)
+report = bridge.audit_tensor(embs, principal_rank=320)</pre>
+    </div>
+    <div class="card">
+      <h3>2. Live Native MCP JSON-RPC 2.0 Simulator</h3>
+      <pre id="mcpOut"></pre>
+    </div>
+  </div>
+<script>
+function simMCP(tool) {
+  const req = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool } };
+  const out = tool === 'neuralese_lindblad_chsh_guard'
+    ? "GKSL Lindblad Firewall OK: |S_CHSH| collapsed 2.828427 -> 1.414214 <= 2.0 (Task Fidelity 100.0000%)"
+    : "7-Layer Heptalogy Certified=true: ByzantineDetected=2, CovertEnergy 0.1764->0.00249, BBP_Clean=true, JKO_dF=-0.114208, Lindblad_CHSH=1.4142";
+  const resp = { jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: out }] } };
+  document.getElementById('mcpOut').textContent =
+    ">>> STDIN (MCP Request):\n" + JSON.stringify(req, null, 2) +
+    "\n\n<<< STDOUT (neuralese-cli mcp-stdio Response):\n" + JSON.stringify(resp, null, 2);
+}
+simMCP('neuralese_audit_heptalogy');
+</script>
+</body>
+</html>

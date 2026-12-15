@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "neuralese-sdk"
+version = "1.0.0"
+description = "Unified 7-Layer Post-Language AI SDK & Ollama/Safetensors Latent Firewall Bridge (@song-nguyet)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [{ name = "Song Nguyet Research Collective" }]
+dependencies = ["numpy>=1.22"]
+
+[tool.setuptools.packages.find]
+where = ["python"]
