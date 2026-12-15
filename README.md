@@ -3,7 +3,7 @@
 <p align="center">
   <a href="https://github.com/song-nguyet/neuralese-sdk/actions"><img src="https://img.shields.io/github/actions/workflow/status/song-nguyet/neuralese-sdk/ci.yml?branch=main&label=10-Layer%20Decalogy%20SDK%20CI" alt="CI Status" /></a>
   <a href="https://song-nguyet.github.io/neuralese-sdk/"><img src="https://img.shields.io/badge/Interactive%20MCP%20Playground-GitHub%20Pages-38bdf8" alt="Playground" /></a>
-  <a href="https://github.com/song-nguyet/neuralese-sdk/releases/tag/v3.0.0"><img src="https://img.shields.io/badge/Release-v3.0.0%20(10-Layer%20%2B%20Safetensors%20%2B%20Proxy%20%2B%20PDF)-10b981" alt="v3.0.0" /></a>
+  <a href="https://github.com/song-nguyet/neuralese-sdk/releases/latest"><img src="https://img.shields.io/github/v/release/song-nguyet/neuralese-sdk?label=Release&color=10b981" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/Rust%20Core-Zero%20External%20Crates-fbbf24" alt="Zero External Crates" />
 </p>
 
@@ -17,6 +17,8 @@
   <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v3.0.0/Neuralese_SDK_Architecture_v3.0.pdf"><b>📄 Architecture Paper PDF (v3.0)</b></a> •
   <a href="https://song-nguyet.github.io/"><b>🌐 12-Repo Decalogy 3D Hub</b></a>
 </p>
+
+> **Two layers in one package:** the zero-dependency `neuralese-cli` verifies all **10 Decalogy layers**, while the bundled Python **`OllamaSafetensorsHeptalogyBridge`** (`python/neuralese_sdk/bridge.py`) exposes the **7-layer Heptalogy** continuous-latent audit over Ollama embeddings and `.safetensors` packets.
 
 ---
 
