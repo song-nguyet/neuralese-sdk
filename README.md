@@ -37,7 +37,7 @@ python3 -m pip wheel --no-deps -w dist .
 python3 -m pip install dist/neuralese_sdk-4.0.0-py3-none-any.whl
 ```
 
-The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` + `bridge`). `neuralese_sdk.ntp2` uses only the Python standard library and reproduces the 52-byte [NTP frame v0.1 test vector](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) byte-for-byte (`hmac.compare_digest` constant-time tag check + `NaN`/`±Inf` payload rejection). Publication to PyPI is pending a maintainer token.
+The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte codec, `ntp02` v0.2 76-byte `HMAC-SHA-256-128` + anti-replay codec, `lens` Logit Lens & non-negative concept-mixture interpretability toolkit, and `bridge`). `neuralese_sdk.ntp2` and `neuralese_sdk.ntp02` use only the Python standard library and reproduce both the 52-byte [NTP frame v0.1](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) and 76-byte [NTP frame v0.2](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) test vectors byte-for-byte. Publication to PyPI is pending a maintainer token.
 
 ---
 
@@ -47,8 +47,9 @@ The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` + `bridge`). 
 # 1. Run full 10-Layer Decalogy mathematical verification, MCP & HTTP proxy self-tests (< 6 ms)
 ./neuralese-cli verify-all ./artifacts
 
-# 2. Benchmark 52-byte NTP/2 wire framing, constant-time MAC & 1-bit tamper rejection
+# 2. Benchmark 52-byte NTP v0.1 and 76-byte NTP v0.2 (HMAC-SHA-256-128 + anti-replay) wire framing
 ./neuralese-cli ntp2-bench
+./neuralese-cli ntp02-bench
 
 # 3. Execute real HuggingFace .safetensors (F32 / BF16) Gated-SiLU Neuralese Bridges in pure zero-dep Rust
 ./neuralese-cli run-safetensors ./qwen_to_smollm2_30L_relay.safetensors

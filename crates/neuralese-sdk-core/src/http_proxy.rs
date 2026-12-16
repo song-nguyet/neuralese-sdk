@@ -19,8 +19,30 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::decalogy_ext::{mera_isometric_compress_16x, run_decalogy_layers_8_9_10};
 use crate::heptalogy_pipeline::{build_adversarial_test_batch, run_heptalogy_pipeline, sspj_sanitize_vector};
 use crate::ntp2_protocol::{hex_decode, hex_encode, ntp2_pack_holographic_frame, ntp2_verify_and_unpack};
+use crate::ntp_v02::{
+    ntp02_pack_frame, ntp02_verify_and_unpack, Ntp02ReplayWindow, DEFAULT_BASIS_DESCRIPTOR, DEFAULT_NTP02_KEY32,
+    DEFAULT_NTP02_KEY_ID,
+};
 
 const DEFAULT_NTP2_KEY: u64 = 0x2026_1216_CAFE_BEEF;
+
+fn replay_store() -> &'static Mutex<(u64, Ntp02ReplayWindow)> {
+    static REPLAY: OnceLock<Mutex<(u64, Ntp02ReplayWindow)>> = OnceLock::new();
+    REPLAY.get_or_init(|| Mutex::new((0, Ntp02ReplayWindow::new())))
+}
+
+fn extract_u64_field(body: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"");
+    let idx = body.find(&needle)?;
+    let rest = &body[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let digits: String = rest[colon + 1..]
+        .chars()
+        .skip_while(|c| c.is_whitespace())
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    digits.parse::<u64>().ok()
+}
 
 #[derive(Debug, Clone)]
 struct AuditEvent {
@@ -111,10 +133,16 @@ fn json_escape(s: &str) -> String {
 }
 
 fn extract_float_array(body: &str) -> Vec<f64> {
+    let scan = if let Some(start) = body.find('[') {
+        let after = &body[start..];
+        after.find(']').map(|end| &after[..=end]).unwrap_or(after)
+    } else {
+        body
+    };
     let mut vals = Vec::new();
     let mut cur = String::new();
     let mut inside_num = false;
-    for ch in body.chars() {
+    for ch in scan.chars() {
         if ch.is_ascii_digit() || ch == '-' || ch == '.' || (inside_num && (ch == 'e' || ch == 'E' || ch == '+')) {
             cur.push(ch);
             inside_num = true;
@@ -219,6 +247,94 @@ pub fn handle_http_request(raw_req: &str) -> String {
             "{\"error\":\"audit_lock_poisoned\"}".to_string()
         };
         return http_json_response("200 OK", "Audit-Log-v1", &json);
+    }
+
+    if method == "POST" && path == "/v2/ntp02-pack" {
+        let seq = extract_u64_field(body, "seq_nonce").unwrap_or_else(|| {
+            if let Ok(mut st) = replay_store().lock() {
+                st.0 += 1;
+                st.0
+            } else {
+                1
+            }
+        });
+        let kid = extract_u64_field(body, "kid").map(|v| v as u16).unwrap_or(DEFAULT_NTP02_KEY_ID);
+        let mut nums = extract_float_array(body);
+        if nums.len() < 64 {
+            nums = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+        }
+        match ntp02_pack_frame(&nums[..64], &DEFAULT_NTP02_KEY32, kid, seq, DEFAULT_BASIS_DESCRIPTOR) {
+            Ok(frame) => {
+                let hex = hex_encode(&frame);
+                record_audit(
+                    "/v2/ntp02-pack",
+                    "SIGNED_76B_HMAC_SHA256",
+                    frame.len(),
+                    256_u64.saturating_sub(frame.len() as u64),
+                    format!("kid={kid} seq={seq} 76B NTPv0.2"),
+                    "pack",
+                );
+                let json = format!(
+                    "{{\"protocol\":\"NTP-frame-v0.2\",\"wire_version\":\"0x03\",\"mac\":\"HMAC-SHA-256-128\",\"kid\":{},\"seq_nonce\":{},\"ntp02_wire_bytes\":{},\"raw_bytes\":256,\"wire_reduction_x\":{:.2},\"frame_hex\":\"{}\"}}",
+                    kid,
+                    seq,
+                    frame.len(),
+                    256.0 / (frame.len() as f64),
+                    hex
+                );
+                return http_json_response("200 OK", "NTPv0.2-Signed-HMAC128", &json);
+            }
+            Err(e) => {
+                let json = format!("{{\"error\":\"{}\"}}", json_escape(&e));
+                return http_json_response("400 Bad Request", "NTPv0.2-Pack-Rejected", &json);
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v2/ntp02-verify-unpack" {
+        let Some(hex) = extract_string_field(body, "frame_hex") else {
+            return http_json_response("400 Bad Request", "NTPv0.2-Missing-Frame", "{\"ntp02_verified\":false,\"error\":\"missing frame_hex\"}");
+        };
+        let decoded = hex_decode(&hex);
+        let res = match decoded {
+            Ok(bytes) => {
+                if let Ok(mut st) = replay_store().lock() {
+                    ntp02_verify_and_unpack(
+                        &bytes,
+                        DEFAULT_NTP02_KEY_ID,
+                        &DEFAULT_NTP02_KEY32,
+                        DEFAULT_BASIS_DESCRIPTOR,
+                        Some(&mut st.1),
+                    )
+                } else {
+                    Err("replay lock poisoned".to_string())
+                }
+            }
+            Err(e) => Err(e),
+        };
+        match res {
+            Ok(unp) => {
+                record_audit(
+                    "/v2/ntp02-verify-unpack",
+                    "VERIFIED_HMAC128_FRESH",
+                    76,
+                    0,
+                    format!("kid={} seq={} basis=0x{:016x}", unp.kid, unp.seq_nonce, unp.basis_id),
+                    "verify_ok",
+                );
+                let ir = unp.bulk_ir_state.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
+                let json = format!(
+                    "{{\"ntp02_verified\":true,\"kid\":{},\"seq_nonce\":{},\"basis_id\":\"0x{:016x}\",\"phase_commit\":\"0x{:016x}\",\"certified_10layer_mask\":\"0x{:04x}\",\"bulk_ir_state\":[{ir}]}}",
+                    unp.kid, unp.seq_nonce, unp.basis_id, unp.phase_commit, unp.certified_10layer_mask
+                );
+                return http_json_response("200 OK", "NTPv0.2-Verified", &json);
+            }
+            Err(err_msg) => {
+                record_audit("/v2/ntp02-verify-unpack", "REJECTED", hex.len() / 2, 0, err_msg.clone(), "verify_err");
+                let json = format!("{{\"ntp02_verified\":false,\"error\":\"{}\"}}", json_escape(&err_msg));
+                return http_json_response("400 Bad Request", "NTPv0.2-Rejected", &json);
+            }
+        }
     }
 
     if method == "POST" && path == "/v2/ntp2-pack" {
