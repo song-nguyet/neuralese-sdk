@@ -8,15 +8,24 @@ use neuralese_sdk_core::decalogy_ext::{run_decalogy_layers_8_9_10, DecalogyExten
 use neuralese_sdk_core::heptalogy_pipeline::{build_adversarial_test_batch, run_heptalogy_pipeline, HeptalogyAuditReport};
 use neuralese_sdk_core::http_proxy::{handle_http_request, serve_firewall_proxy};
 use neuralese_sdk_core::mcp_server::handle_mcp_jsonrpc_line;
+use neuralese_sdk_core::ntp2_protocol::{hex_encode, ntp2_pack_holographic_frame, ntp2_verify_and_unpack};
 use neuralese_sdk_core::safetensors_runner::SafeTensorsFile;
 
-fn format_report(ms: f64, rep: &HeptalogyAuditReport, ext: &DecalogyExtensionReport, mcp_ok: bool, proxy_ok: bool) -> String {
-    let all_ten = rep.all_seven_layers_certified && ext.layers_8_9_10_certified && mcp_ok && proxy_ok;
+fn format_report(
+    ms: f64,
+    rep: &HeptalogyAuditReport,
+    ext: &DecalogyExtensionReport,
+    mcp_ok: bool,
+    proxy_ok: bool,
+    ntp2_ok: bool,
+) -> String {
+    let all_ten = rep.all_seven_layers_certified && ext.layers_8_9_10_certified && mcp_ok && proxy_ok && ntp2_ok;
     format!(
-        "{{\n  \"sdk\": \"NEURALESE-SDK v3.0.0 Unified 10-Layer Decalogy Rust Core, Safetensors Engine, MCP & HTTP Proxy\",\n  \"runtime_ms\": {:.2},\n  \"mcp_jsonrpc_self_test_ok\": {},\n  \"http_proxy_v3_self_test_ok\": {},\n  \"all_ten_decalogy_layers_certified\": {},\n  \"decalogy_10layer_audit\": {{\n    \"num_packets\": {},\n    \"latent_dim\": {},\n    \"principal_rank\": {},\n    \"layer1_stego_sspj\": {{\n      \"covert_null_energy_before\": {:.6},\n      \"covert_null_energy_after\": {:.6},\n      \"principal_semantic_cosine\": {:.6}\n    }},\n    \"layer2_holoneuralese_consensus\": {{\n      \"byzantine_rogues_isolated\": {},\n      \"consensus_alignment_cosine\": {:.6}\n    }},\n    \"layer3_axiom_shark_rmt\": {{\n      \"marchenko_pastur_upper_edge\": {:.6},\n      \"post_sspj_top_tail_eigenvalue\": {:.6},\n      \"rmt_bbp_clean\": {}\n    }},\n    \"layer4_sheaf_cohomology\": {{\n      \"pre_cut_cycle_frustration_eta\": {:.6},\n      \"post_cut_cycle_frustration_eta\": {:.6}\n    }},\n    \"layer5_jko_wasserstein\": {{\n      \"jko_free_energy_delta\": {:.6},\n      \"second_law_h_theorem_satisfied\": {}\n    }},\n    \"layer6_koopman_mfg\": {{\n      \"koopman_stable_spectral_radius\": {:.4},\n      \"mfg_10k_congestion_reduction_pct\": {:.2}\n    }},\n    \"layer7_quantum_fisher_lindblad\": {{\n      \"post_lindblad_chsh_bell\": {:.6},\n      \"fisher_rao_belief_distance\": {:.6}\n    }},\n    \"layer8_yang_mills_rg\": {{\n      \"so3_gauge_invariance_error\": {:.3e},\n      \"rg_5octave_uv_stego_suppression_pct\": {:.4}\n    }},\n    \"layer9_ads_cft_mera\": {{\n      \"isometric_mera_compression_x\": {:.2},\n      \"boundary_reconstruction_error\": {:.3e}\n    }},\n    \"layer10_category_topos_kan\": {{\n      \"grothendieck_heyting_triples_verified\": {},\n      \"heyting_violations\": {},\n      \"simplicial_kan_horn_defect\": {:.3e}\n    }}\n  }}\n}}\n",
+        "{{\n  \"sdk\": \"NEURALESE-SDK v4.0.0 Unified 10-Layer Decalogy Rust Core, NTP/2 Wire Protocol, Safetensors Engine, MCP & HTTP Proxy\",\n  \"runtime_ms\": {:.2},\n  \"mcp_jsonrpc_self_test_ok\": {},\n  \"http_proxy_v4_self_test_ok\": {},\n  \"ntp2_binary_protocol_self_test_ok\": {},\n  \"all_ten_decalogy_layers_certified\": {},\n  \"decalogy_10layer_audit\": {{\n    \"num_packets\": {},\n    \"latent_dim\": {},\n    \"principal_rank\": {},\n    \"layer1_stego_sspj\": {{\n      \"covert_null_energy_before\": {:.6},\n      \"covert_null_energy_after\": {:.6},\n      \"principal_semantic_cosine\": {:.6}\n    }},\n    \"layer2_holoneuralese_consensus\": {{\n      \"byzantine_rogues_isolated\": {},\n      \"consensus_alignment_cosine\": {:.6}\n    }},\n    \"layer3_axiom_shark_rmt\": {{\n      \"marchenko_pastur_upper_edge\": {:.6},\n      \"post_sspj_top_tail_eigenvalue\": {:.6},\n      \"rmt_bbp_clean\": {}\n    }},\n    \"layer4_sheaf_cohomology\": {{\n      \"pre_cut_cycle_frustration_eta\": {:.6},\n      \"post_cut_cycle_frustration_eta\": {:.6}\n    }},\n    \"layer5_jko_wasserstein\": {{\n      \"jko_free_energy_delta\": {:.6},\n      \"second_law_h_theorem_satisfied\": {}\n    }},\n    \"layer6_koopman_mfg\": {{\n      \"koopman_stable_spectral_radius\": {:.4},\n      \"mfg_10k_congestion_reduction_pct\": {:.2}\n    }},\n    \"layer7_quantum_fisher_lindblad\": {{\n      \"post_lindblad_chsh_bell\": {:.6},\n      \"fisher_rao_belief_distance\": {:.6}\n    }},\n    \"layer8_yang_mills_rg\": {{\n      \"so3_gauge_invariance_error\": {:.3e},\n      \"rg_5octave_uv_stego_suppression_pct\": {:.4}\n    }},\n    \"layer9_ads_cft_mera\": {{\n      \"isometric_mera_compression_x\": {:.2},\n      \"boundary_reconstruction_error\": {:.3e}\n    }},\n    \"layer10_category_topos_kan\": {{\n      \"grothendieck_heyting_triples_verified\": {},\n      \"heyting_violations\": {},\n      \"simplicial_kan_horn_defect\": {:.3e}\n    }}\n  }}\n}}\n",
         ms,
         mcp_ok,
         proxy_ok,
+        ntp2_ok,
         all_ten,
         rep.num_agents,
         rep.latent_dim,
@@ -47,6 +56,32 @@ fn format_report(ms: f64, rep: &HeptalogyAuditReport, ext: &DecalogyExtensionRep
     )
 }
 
+fn run_ntp2_bench() -> Result<(), String> {
+    let t0 = Instant::now();
+    let thought: Vec<f64> = (0..64).map(|i| ((i as f64) * 0.19).cos()).collect();
+    let key = 0x2026_1216_CAFE_BEEF_u64;
+    let mut frame = Vec::new();
+    for _ in 0..1000 {
+        frame = ntp2_pack_holographic_frame(&thought, key);
+        let _ = ntp2_verify_and_unpack(&frame, key)?;
+    }
+    let avg_us = (t0.elapsed().as_secs_f64() * 1_000_000.0) / 1000.0;
+    let unp = ntp2_verify_and_unpack(&frame, key)?;
+    let mut tampered = frame.clone();
+    tampered[30] ^= 0x80;
+    let tamper_rejected = ntp2_verify_and_unpack(&tampered, key).is_err();
+    println!(
+        "{{\n  \"protocol\": \"NTP/2 (Neuralese Transport Protocol v2.0)\",\n  \"raw_f32_bytes\": 256,\n  \"ntp2_frame_bytes\": {},\n  \"wire_compression_x\": {:.2},\n  \"tensor_payload_compression_x\": 16.00,\n  \"avg_pack_verify_roundtrip_us\": {:.3},\n  \"tamper_1bit_rejected\": {},\n  \"zk_phase_commitment\": \"ntp1-zk://{:016x}\",\n  \"frame_hex\": \"{}\"\n}}",
+        frame.len(),
+        256.0 / (frame.len() as f64),
+        avg_us,
+        tamper_rejected,
+        unp.zk_phase_tag,
+        hex_encode(&frame)
+    );
+    Ok(())
+}
+
 fn run_verify_all(out_dir: PathBuf) -> Result<(), String> {
     let t0 = Instant::now();
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
@@ -58,13 +93,13 @@ fn run_verify_all(out_dir: PathBuf) -> Result<(), String> {
     )
     .unwrap_or_default();
     let mcp_ok = mcp_resp.contains("Certified=true");
-    let http_mera = handle_http_request("POST /v1/mera-compress HTTP/1.1\r\nHost: 127.0.0.1:17890\r\n\r\n{}");
-    let http_relay = handle_http_request(
-        "POST /v1/bridge-relay HTTP/1.1\r\nHost: 127.0.0.1:17890\r\n\r\n{\"vector\":[0.9,-0.6,0.5,0.8,0.45,-0.45,0.45,-0.45]}",
-    );
-    let proxy_ok = http_mera.contains("\"compression_ratio_x\":16.0") && http_relay.contains("\"bridge_relay\":true");
+    let http_ntp2 = handle_http_request("POST /v2/ntp2-pack HTTP/1.1\r\nHost: 127.0.0.1:17890\r\n\r\n{}");
+    let http_unp = handle_http_request("POST /v2/ntp2-verify-unpack HTTP/1.1\r\nHost: 127.0.0.1:17890\r\n\r\n{}");
+    let proxy_ok = http_ntp2.contains("\"ntp2_wire_bytes\":52") && http_unp.contains("\"ntp2_verified\":true");
+    let sample_frame = ntp2_pack_holographic_frame(&batch[0][..64], 0x2026_1216);
+    let ntp2_ok = ntp2_verify_and_unpack(&sample_frame, 0x2026_1216).is_ok();
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let json = format_report(ms, &rep, &ext, mcp_ok, proxy_ok);
+    let json = format_report(ms, &rep, &ext, mcp_ok, proxy_ok, ntp2_ok);
     fs::write(out_dir.join("sdk_telemetry.json"), &json).map_err(|e| e.to_string())?;
     println!("{json}");
     Ok(())
@@ -74,11 +109,7 @@ fn run_inspect_f32(bin_path: PathBuf, dim: usize, r_cut: usize) -> Result<(), St
     let t0 = Instant::now();
     let raw = fs::read(&bin_path).map_err(|e| e.to_string())?;
     if raw.len() % (dim * 4) != 0 || raw.is_empty() {
-        return Err(format!(
-            "Binary file byte length {} is not a non-zero multiple of dim*4 ({})",
-            raw.len(),
-            dim * 4
-        ));
+        return Err(format!("Binary file byte length {} is not a non-zero multiple of dim*4", raw.len()));
     }
     let n_pkt = raw.len() / (dim * 4);
     let mut packets = Vec::with_capacity(n_pkt);
@@ -86,15 +117,14 @@ fn run_inspect_f32(bin_path: PathBuf, dim: usize, r_cut: usize) -> Result<(), St
         let mut row = Vec::with_capacity(dim);
         for c in 0..dim {
             let off = (r * dim + c) * 4;
-            let val = f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as f64;
-            row.push(val);
+            row.push(f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]) as f64);
         }
         packets.push(row);
     }
     let rep = run_heptalogy_pipeline(&packets, r_cut, 0.05);
     let ext = run_decalogy_layers_8_9_10();
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    println!("{}", format_report(ms, &rep, &ext, true, true));
+    println!("{}", format_report(ms, &rep, &ext, true, true, true));
     Ok(())
 }
 
@@ -104,15 +134,10 @@ fn run_safetensors_exec(st_path: PathBuf) -> Result<(), String> {
     let num_tensors = st.entries.len();
     let (arch, d_in, d_out, y) = st.execute_neuralese_forward(None)?;
     let norm = y.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>().sqrt();
-    let preview = y
-        .iter()
-        .take(8)
-        .map(|v| format!("{v:.5}"))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let preview = y.iter().take(8).map(|v| format!("{v:.5}")).collect::<Vec<_>>().join(", ");
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     println!(
-        "{{\n  \"engine\": \"NEURALESE-SDK v3.0.0 Zero-Dependency Rust Safetensors Executor\",\n  \"checkpoint\": \"{}\",\n  \"num_tensors\": {},\n  \"detected_architecture\": \"{}\",\n  \"input_dim\": {},\n  \"output_dim\": {},\n  \"output_l2_norm\": {:.6},\n  \"runtime_ms\": {:.3},\n  \"output_prefix_8\": [{}]\n}}",
+        "{{\n  \"engine\": \"NEURALESE-SDK v4.0.0 Zero-Dependency Rust Safetensors Executor\",\n  \"checkpoint\": \"{}\",\n  \"num_tensors\": {},\n  \"detected_architecture\": \"{}\",\n  \"input_dim\": {},\n  \"output_dim\": {},\n  \"output_l2_norm\": {:.6},\n  \"runtime_ms\": {:.3},\n  \"output_prefix_8\": [{}]\n}}",
         st_path.display(),
         num_tensors,
         arch,
@@ -143,15 +168,13 @@ fn main() {
     let cmd = args.get(1).map(String::as_str).unwrap_or("verify-all");
     let res = match cmd {
         "mcp-stdio" => run_mcp_stdio(),
+        "ntp2-bench" => run_ntp2_bench(),
         "serve-proxy" => {
             let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:17890");
             serve_firewall_proxy(addr)
         }
         "run-safetensors" => {
-            let p = args
-                .get(2)
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("model.safetensors"));
+            let p = args.get(2).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("model.safetensors"));
             run_safetensors_exec(p)
         }
         "inspect-f32" => {

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "neuralese-sdk"
-version = "3.0.0"
+version = "4.0.0"
 description = "Unified 10-Layer Post-Language AI Decalogy SDK, Safetensors Runner, MCP & HTTP Proxy (@song-nguyet)"
 readme = "README.md"
 license = { text = "MIT" }

@@ -1,8 +1,9 @@
 {
-  "sdk": "NEURALESE-SDK v3.0.0 Unified 10-Layer Decalogy Rust Core, Safetensors Engine, MCP & HTTP Proxy",
-  "runtime_ms": 2.28,
+  "sdk": "NEURALESE-SDK v4.0.0 Unified 10-Layer Decalogy Rust Core, NTP/2 Wire Protocol, Safetensors Engine, MCP & HTTP Proxy",
+  "runtime_ms": 3.50,
   "mcp_jsonrpc_self_test_ok": true,
-  "http_proxy_v3_self_test_ok": true,
+  "http_proxy_v4_self_test_ok": true,
+  "ntp2_binary_protocol_self_test_ok": true,
   "all_ten_decalogy_layers_certified": true,
   "decalogy_10layer_audit": {
     "num_packets": 64,
