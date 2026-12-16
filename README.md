@@ -19,6 +19,7 @@
 </p>
 
 > **Two layers in one package:** the zero-dependency `neuralese-cli` verifies all **10 Decalogy layers**, while the bundled Python **`OllamaSafetensorsHeptalogyBridge`** (`python/neuralese_sdk/bridge.py`) exposes the **7-layer Heptalogy** continuous-latent audit over Ollama embeddings and `.safetensors` packets.
+> **📋 Evidence status (Baseline 2026):** claim IDs, seeds, artifacts and limits live in the [claims ledger](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md); rerun instructions in [REPRO.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/REPRO.md). **External independent reproductions: 0** (2026-12-16). This repository is a self-test on synthetic telemetry for **C12**, not a production or independent audit.
 
 ---
 
