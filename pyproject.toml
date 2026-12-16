@@ -5,12 +5,29 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "neuralese-sdk"
 version = "4.0.0"
-description = "Unified 10-Layer Post-Language AI Decalogy SDK, Safetensors Runner, MCP & HTTP Proxy (@song-nguyet)"
+description = "Neuralese SDK: Python bridge for the 10-layer Decalogy audit, safetensors runner, MCP server and HTTP firewall proxy (@song-nguyet)"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
-authors = [{ name = "Song Nguyệt" }]
+authors = [{ name = "Song Nguyệt", email = "348648671+song-nguyet@users.noreply.github.com" }]
+keywords = ["neuralese", "post-language-ai", "safetensors", "mcp", "latent-reasoning"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Typing :: Typed",
+]
 dependencies = ["numpy>=1.22"]
+
+[project.urls]
+Homepage = "https://song-nguyet.github.io/"
+Repository = "https://github.com/song-nguyet/neuralese-sdk"
+Claims = "https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md"
+Reproduction = "https://github.com/song-nguyet/song-nguyet.github.io/blob/main/REPRO.md"
 
 [tool.setuptools.packages.find]
 where = ["python"]
+
+[tool.setuptools]
+license-files = ["LICENSE"]
