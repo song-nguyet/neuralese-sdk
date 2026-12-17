@@ -3,9 +3,9 @@ name: Release Multi-OS Binaries, Python Wheel & LaTeX Paper PDF
 on:
   push:
     branches: [main]
-  release:
-    types: [published, edited]
   workflow_dispatch:
+    # Do not trigger on release events: editing release notes fired a rebuild
+    # from the immutable v4.0.0 tag (bc76fd9) and overwrote newer assets.
 
 permissions:
   contents: write
