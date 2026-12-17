@@ -1,4 +1,4 @@
-# NEURALESE-SDK v4.0 — `NTP/2` 52-Byte Wire Protocol, WebGPU WGSL, Unified 10-Layer Rust CLI, Pure-Python `ntp2` Wheel, MCP & SSPJ Firewall Proxy v1 (`127.0.0.1:17890`)
+# NEURALESE-SDK v4.0 — `NTP` Frames v0.1–v0.3 (52B / 76B HMAC / 76B AEAD), WebGPU WGSL, Unified 10-Layer Rust CLI, Pure-Python Wheel, MCP & SSPJ Firewall Proxy v1 (`127.0.0.1:17890`)
 
 <p align="center">
   <a href="https://github.com/song-nguyet/neuralese-sdk/actions"><img src="https://img.shields.io/github/actions/workflow/status/song-nguyet/neuralese-sdk/ci.yml?branch=main&label=10-Layer%20Decalogy%20SDK%20CI" alt="CI Status" /></a>
@@ -12,15 +12,15 @@
 </p>
 
 <p align="center">
-  <b>One Zero-Dependency Native Binary (<code>neuralese-cli</code>) + 52-Byte <code>NTP/2</code> Wire Frame (Rust + Pure-Python <code>neuralese_sdk.ntp2</code>) + Native <code>.safetensors</code> (<code>F32</code>/<code>BF16</code>) Executor + SSPJ Firewall Proxy v1 (<code>127.0.0.1:17890</code>) + JSON-RPC 2.0 <code>stdio</code> MCP Server.</b><br/>
+  <b>One Zero-Dependency Native Binary (<code>neuralese-cli</code>) + <code>NTP</code> Frame v0.1/v0.2/v0.3 (52B; 76B HMAC-SHA-256-128; 76B ChaCha20-Poly1305 AEAD) in Rust + Pure-Python (<code>neuralese_sdk.ntp2/ntp02/ntp03</code>) + Native <code>.safetensors</code> (<code>F32</code>/<code>BF16</code>) Executor + SSPJ Firewall Proxy v1 (<code>127.0.0.1:17890</code>) + JSON-RPC 2.0 <code>stdio</code> MCP Server.</b><br/>
   <a href="https://song-nguyet.github.io/neuralese-sdk/"><b>🚀 Interactive NTP/2 &amp; WebGPU WGSL Playground</b></a> •
   <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.0.0/Neuralese_SDK_Architecture_v4.0.pdf"><b>📄 Architecture Paper PDF (v4.0)</b></a> •
   <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.0.0/neuralese_sdk-4.0.0-py3-none-any.whl"><b>🐍 Python Wheel (.whl)</b></a> •
   <a href="https://song-nguyet.github.io/"><b>🌐 13-Repo 3D Hub</b></a>
 </p>
 
-> **Two layers in one package:** the zero-dependency `neuralese-cli` verifies all **10 Decalogy layers** and serves the `NTP/2` + `SSPJ` HTTP gateway, while the Python package **`neuralese-sdk`** bundles both the pure-stdlib **`neuralese_sdk.ntp2`** NTP frame v0.1 codec (`Ntp2ProxyClient`, `ntp2_pack_holographic_frame`, `ntp2_verify_and_unpack` — zero Rust subprocess) and **`OllamaSafetensorsHeptalogyBridge`** (`python/neuralese_sdk/bridge.py`).
-> **📋 Evidence status (Baseline 2026):** claim IDs, seeds, artifacts and limits live in the [claims ledger](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md); frame specification in [NTP.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md); rerun instructions in [REPRO.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/REPRO.md). **External independent reproductions: 0** (2026-12-16). This repository is a self-test on synthetic telemetry for **C12**, not a production or independent audit.
+> **Two layers in one package:** the zero-dependency `neuralese-cli` verifies all **10 Decalogy layers** and serves the `NTP` + `SSPJ` HTTP gateway, while the Python package **`neuralese-sdk`** bundles the pure-stdlib **`neuralese_sdk.ntp2`** (v0.1 52-byte), **`ntp02`** (v0.2 76-byte `HMAC-SHA-256-128`) and **`ntp03`** (v0.3 76-byte `ChaCha20-Poly1305` AEAD + `HKDF-SHA-256`) codecs, `lens` and **`OllamaSafetensorsHeptalogyBridge`** (`python/neuralese_sdk/bridge.py`) — zero Rust subprocess.
+> **📋 Evidence status (Baseline 2026):** claim IDs, seeds, artifacts and limits live in the [claims ledger](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md); frame specifications in [NTP.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) (v0.1), [NTP-v0.2.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) (v0.2) and [NTP-v0.3.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) (v0.3); rerun instructions in [REPRO.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/REPRO.md). **External independent reproductions: 0** (2026-12-17). This repository's Rust/Python implementations are author-written self-tests for **C12** and **C22**, not a production or independent audit.
 
 ---
 
@@ -37,7 +37,17 @@ python3 -m pip wheel --no-deps -w dist .
 python3 -m pip install dist/neuralese_sdk-4.0.0-py3-none-any.whl
 ```
 
-The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte codec, `ntp02` v0.2 76-byte `HMAC-SHA-256-128` + anti-replay codec, `lens` Logit Lens & non-negative concept-mixture interpretability toolkit, and `bridge`). `neuralese_sdk.ntp2` and `neuralese_sdk.ntp02` use only the Python standard library and reproduce both the 52-byte [NTP frame v0.1](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) and 76-byte [NTP frame v0.2](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) test vectors byte-for-byte. Publication to PyPI is pending a maintainer token.
+The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte codec, `ntp02` v0.2 76-byte `HMAC-SHA-256-128` + anti-replay codec, `ntp03` v0.3 76-byte `ChaCha20-Poly1305` AEAD + `HKDF-SHA-256` + anti-replay codec, `lens` Logit Lens & non-negative concept-mixture interpretability toolkit, and `bridge`). `neuralese_sdk.ntp2`, `ntp02` and `ntp03` use only the Python standard library and reproduce the 52-byte [NTP frame v0.1](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md), 76-byte [NTP frame v0.2](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) and 76-byte [NTP frame v0.3](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) test vectors byte-for-byte. Publication to PyPI is pending a maintainer token.
+
+## NTP frame versions in this release
+
+| Frame | Wire version | Bytes | Authentication / confidentiality | Spec |
+| :--- | :---: | ---: | :--- | :--- |
+| **v0.1** | `0x02` | 52 | 64-bit custom keyed MAC (not HMAC/AEAD), SSPJ, 16× isometric MERA bulk IR, 10-layer witness | [`NTP.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) |
+| **v0.2** | `0x03` | 76 | RFC 2104 `HMAC-SHA-256-128`, `kid`, `basis_id`, `seq_nonce` + 64-packet sliding replay window; payload cleartext | [`NTP-v0.2.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) |
+| **v0.3** | `0x04` | 76 | RFC 8439 `ChaCha20-Poly1305` AEAD payload encryption (44-byte header as AAD, constant-time tag check), RFC 5869 `HKDF-SHA-256` subkeys salted with `kid \|\| basis_id`, TLS 1.3-style `nonce_iv XOR seq_nonce`, 64-packet anti-replay | [`NTP-v0.3.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) |
+
+All three versions keep 76/52-byte fixed frames and are implemented in both zero-dependency Rust and pure-Python stdlib. **Limits:** both implementations are author-written (no external third-party implementation yet); v0.3 is pre-shared-key only, has no Diffie–Hellman/forward secrecy, leaves header metadata cleartext, and its deterministic per-key IV requires senders never to reuse `seq_nonce`. Default keys in code are public test keys. Do not treat the draft as production cryptography.
 
 ---
 
@@ -47,9 +57,10 @@ The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte 
 # 1. Run full 10-Layer Decalogy mathematical verification, MCP & HTTP proxy self-tests (< 6 ms)
 ./neuralese-cli verify-all ./artifacts
 
-# 2. Benchmark 52-byte NTP v0.1 and 76-byte NTP v0.2 (HMAC-SHA-256-128 + anti-replay) wire framing
+# 2. Benchmark 52-byte NTP v0.1, 76-byte NTP v0.2 (HMAC-SHA-256-128) and 76-byte NTP v0.3 (ChaCha20-Poly1305 AEAD + HKDF) wire framing
 ./neuralese-cli ntp2-bench
 ./neuralese-cli ntp02-bench
+./neuralese-cli ntp03-bench
 
 # 3. Execute real HuggingFace .safetensors (F32 / BF16) Gated-SiLU Neuralese Bridges in pure zero-dep Rust
 ./neuralese-cli run-safetensors ./qwen_to_smollm2_30L_relay.safetensors
@@ -59,6 +70,8 @@ The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte 
 #   GET  /health               | GET  /v1/audit-log        (live ring-buffer telemetry)
 #   POST /api/embed            | POST /api/embeddings      (Ollama-compatible drop-in SSPJ sanitizer)
 #   POST /v2/ntp2-pack         | POST /v2/ntp2-verify-unpack | POST /v2/ntp2-relay
+#   POST /v2/ntp02-pack        | POST /v2/ntp02-verify-unpack  (76B HMAC + anti-replay)
+#   POST /v2/ntp03-pack        | POST /v2/ntp03-verify-unpack  (76B ChaCha20-Poly1305 AEAD + anti-replay)
 #   POST /v1/audit-sanitize    | POST /v1/mera-compress    | POST /v1/bridge-relay
 ./neuralese-cli serve-proxy 127.0.0.1:17890
 
@@ -67,7 +80,7 @@ The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte 
 ```
 
 ## Giải Thích Bằng Tiếng Việt
-**NEURALESE-SDK (`v4.0.0`)** cung cấp **Giao thức Dây Nhị phân `NTP/2` (`52` bytes, kiểm chứng khứ hồi `~4.8 µs`, so sánh MAC hằng thời gian, chặn `NaN`/`±Inf` & bác bỏ 100% giả mạo 1-bit)** cùng lúc trên **Rust 0-dependency (`neuralese-cli`)** và **Python thuần (`neuralese_sdk.ntp2`)**, kết hợp **Tường lửa `SSPJ` Proxy v1 (`127.0.0.1:17890`)** tương thích trực tiếp Ollama (`/api/embed`, `/v1/audit-log`, `/v2/ntp2-relay`), đọc thẳng `.safetensors` (`F32`/`BF16`), **WebGPU WGSL Compute Shader** và **JSON-RPC 2.0 MCP Server**.
+**NEURALESE-SDK (`v4.0.0`)** cung cấp ba phiên bản khung dây **NTP**: **v0.1 (`52` bytes, MAC 64-bit + SSPJ + MERA 16×)**, **v0.2 (`76` bytes, RFC 2104 `HMAC-SHA-256-128` + `kid` + `basis_id` + chống replay)** và **v0.3 (`76` bytes, RFC 8439 `ChaCha20-Poly1305` AEAD mã hoá payload + RFC 5869 `HKDF-SHA-256` + chống replay)** cùng lúc trên **Rust 0-dependency (`neuralese-cli`)** và **Python thuần (`neuralese_sdk.ntp2/ntp02/ntp03`)**, kết hợp **Tường lửa `SSPJ` Proxy v1 (`127.0.0.1:17890`)** tương thích trực tiếp Ollama (`/api/embed`, `/v1/audit-log`, `/v2/ntp2-relay`, `/v2/ntp03-pack`, `/v2/ntp03-verify-unpack`), đọc thẳng `.safetensors` (`F32`/`BF16`), **WebGPU WGSL Compute Shader** và **JSON-RPC 2.0 MCP Server**. Lưu ý: cả hai bản cài đặt đều do tác giả viết; v0.3 chỉ dùng khoá chia sẻ trước, chưa có trao đổi khoá DH/forward secrecy; khoá mặc định trong mã là khoá kiểm thử công khai, không dùng cho môi trường thật.
 
 ## License
 MIT License — see [LICENSE](LICENSE).

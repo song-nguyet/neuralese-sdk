@@ -23,8 +23,14 @@ use crate::ntp_v02::{
     ntp02_pack_frame, ntp02_verify_and_unpack, Ntp02ReplayWindow, DEFAULT_BASIS_DESCRIPTOR, DEFAULT_NTP02_KEY32,
     DEFAULT_NTP02_KEY_ID,
 };
+use crate::ntp_v03::{ntp03_pack_frame, ntp03_verify_and_unpack, DEFAULT_NTP03_IKM32, DEFAULT_NTP03_KEY_ID};
 
 const DEFAULT_NTP2_KEY: u64 = 0x2026_1216_CAFE_BEEF;
+
+fn replay_store_v03() -> &'static Mutex<(u64, Ntp02ReplayWindow)> {
+    static REPLAY3: OnceLock<Mutex<(u64, Ntp02ReplayWindow)>> = OnceLock::new();
+    REPLAY3.get_or_init(|| Mutex::new((0, Ntp02ReplayWindow::new())))
+}
 
 fn replay_store() -> &'static Mutex<(u64, Ntp02ReplayWindow)> {
     static REPLAY: OnceLock<Mutex<(u64, Ntp02ReplayWindow)>> = OnceLock::new();
@@ -209,7 +215,7 @@ pub fn handle_http_request(raw_req: &str) -> String {
         let rep10 = run_decalogy_layers_8_9_10();
         let ok = rep7.all_seven_layers_certified && rep10.layers_8_9_10_certified;
         let json = format!(
-            "{{\"status\":\"ok\",\"firewall\":\"neuralese-sdk-v4.0\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1\",\"layers\":10,\"all_certified\":{},\"post_lindblad_chsh\":{:.4},\"mera_compression_x\":{:.1},\"heyting_triples_verified\":{}}}",
+            "{{\"status\":\"ok\",\"firewall\":\"neuralese-sdk-v4.0\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3\",\"layers\":10,\"all_certified\":{},\"post_lindblad_chsh\":{:.4},\"mera_compression_x\":{:.1},\"heyting_triples_verified\":{}}}",
             ok, rep7.post_lindblad_chsh_bell, rep10.mera_compression_ratio_x, rep10.heyting_triples_verified
         );
         return http_json_response("200 OK", "Active-NTP2-v4.0", &json);
@@ -333,6 +339,91 @@ pub fn handle_http_request(raw_req: &str) -> String {
                 record_audit("/v2/ntp02-verify-unpack", "REJECTED", hex.len() / 2, 0, err_msg.clone(), "verify_err");
                 let json = format!("{{\"ntp02_verified\":false,\"error\":\"{}\"}}", json_escape(&err_msg));
                 return http_json_response("400 Bad Request", "NTPv0.2-Rejected", &json);
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v2/ntp03-pack" {
+        let seq = extract_u64_field(body, "seq_nonce").unwrap_or_else(|| {
+            if let Ok(mut st) = replay_store_v03().lock() {
+                st.0 += 1;
+                st.0
+            } else {
+                1
+            }
+        });
+        let kid = extract_u64_field(body, "kid").map(|v| v as u16).unwrap_or(DEFAULT_NTP03_KEY_ID);
+        let mut nums = extract_float_array(body);
+        if nums.len() < 64 {
+            nums = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+        }
+        match ntp03_pack_frame(&nums[..64], &DEFAULT_NTP03_IKM32, kid, seq, DEFAULT_BASIS_DESCRIPTOR) {
+            Ok(frame) => {
+                record_audit(
+                    "/v2/ntp03-pack",
+                    "SEALED_76B_CHACHA20_POLY1305",
+                    frame.len(),
+                    256_u64.saturating_sub(frame.len() as u64),
+                    format!("kid={kid} seq={seq} 76B NTPv0.3 AEAD"),
+                    "pack",
+                );
+                let json = format!(
+                    "{{\"protocol\":\"NTP-frame-v0.3\",\"wire_version\":\"0x04\",\"aead\":\"ChaCha20-Poly1305 (RFC 8439)\",\"kdf\":\"HKDF-SHA-256 (RFC 5869)\",\"kid\":{},\"seq_nonce\":{},\"ntp03_wire_bytes\":{},\"frame_hex\":\"{}\"}}",
+                    kid,
+                    seq,
+                    frame.len(),
+                    hex_encode(&frame)
+                );
+                return http_json_response("200 OK", "NTPv0.3-Sealed-AEAD", &json);
+            }
+            Err(e) => {
+                let json = format!("{{\"error\":\"{}\"}}", json_escape(&e));
+                return http_json_response("400 Bad Request", "NTPv0.3-Pack-Rejected", &json);
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v2/ntp03-verify-unpack" {
+        let Some(hex) = extract_string_field(body, "frame_hex") else {
+            return http_json_response("400 Bad Request", "NTPv0.3-Missing-Frame", "{\"ntp03_verified\":false,\"error\":\"missing frame_hex\"}");
+        };
+        let res = match hex_decode(&hex) {
+            Ok(bytes) => {
+                if let Ok(mut st) = replay_store_v03().lock() {
+                    ntp03_verify_and_unpack(
+                        &bytes,
+                        DEFAULT_NTP03_KEY_ID,
+                        &DEFAULT_NTP03_IKM32,
+                        DEFAULT_BASIS_DESCRIPTOR,
+                        Some(&mut st.1),
+                    )
+                } else {
+                    Err("replay lock poisoned".to_string())
+                }
+            }
+            Err(e) => Err(e),
+        };
+        match res {
+            Ok(unp) => {
+                record_audit(
+                    "/v2/ntp03-verify-unpack",
+                    "DECRYPTED_AEAD_FRESH",
+                    76,
+                    0,
+                    format!("kid={} seq={} basis=0x{:016x}", unp.kid, unp.seq_nonce, unp.basis_id),
+                    "verify_ok",
+                );
+                let ir = unp.bulk_ir_state.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
+                let json = format!(
+                    "{{\"ntp03_verified\":true,\"kid\":{},\"seq_nonce\":{},\"basis_id\":\"0x{:016x}\",\"bulk_ir_state\":[{ir}]}}",
+                    unp.kid, unp.seq_nonce, unp.basis_id
+                );
+                return http_json_response("200 OK", "NTPv0.3-Decrypted", &json);
+            }
+            Err(err_msg) => {
+                record_audit("/v2/ntp03-verify-unpack", "REJECTED", hex.len() / 2, 0, err_msg.clone(), "verify_err");
+                let json = format!("{{\"ntp03_verified\":false,\"error\":\"{}\"}}", json_escape(&err_msg));
+                return http_json_response("400 Bad Request", "NTPv0.3-Rejected", &json);
             }
         }
     }
@@ -705,5 +796,13 @@ mod tests {
         let audit = handle_http_request("GET /v1/audit-log HTTP/1.1\r\n\r\n");
         assert!(audit.contains("\"firewall\":\"SSPJ-Proxy-v1\""));
         assert!(audit.contains("\"ollama_requests_intercepted\":"));
+
+        let p3 = handle_http_request("POST /v2/ntp03-pack HTTP/1.1\r\n\r\n{\"seq_nonce\": 7}");
+        assert!(p3.contains("\"ntp03_wire_bytes\":76"));
+        let hex_start = p3.find("\"frame_hex\":\"").unwrap() + 13;
+        let hex3 = &p3[hex_start..hex_start + 152];
+        let req = format!("POST /v2/ntp03-verify-unpack HTTP/1.1\r\n\r\n{{\"frame_hex\":\"{hex3}\"}}");
+        assert!(handle_http_request(&req).contains("\"ntp03_verified\":true"));
+        assert!(handle_http_request(&req).contains("400 Bad Request"), "replayed v0.3 frame must be rejected");
     }
 }

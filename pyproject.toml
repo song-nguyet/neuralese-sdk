@@ -5,12 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "neuralese-sdk"
 version = "4.0.0"
-description = "Neuralese SDK: Python bridge for the 10-layer Decalogy audit, safetensors runner, MCP server and HTTP firewall proxy (@song-nguyet)"
+description = "Neuralese SDK: pure-Python NTP frames v0.1/v0.2/v0.3 (HMAC-SHA-256 / ChaCha20-Poly1305 AEAD), Logit Lens, bridge for the 10-layer Decalogy audit, safetensors runner, MCP server and HTTP firewall proxy (@song-nguyet)"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 authors = [{ name = "Song Nguyệt", email = "348648671+song-nguyet@users.noreply.github.com" }]
-keywords = ["neuralese", "post-language-ai", "safetensors", "mcp", "latent-reasoning"]
+keywords = ["neuralese", "post-language-ai", "safetensors", "mcp", "latent-reasoning", "ntp", "chacha20-poly1305"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "License :: OSI Approved :: MIT License",

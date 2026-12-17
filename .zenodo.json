@@ -1,9 +1,43 @@
 {
-  "title": "Neuralese-SDK v3.0.0: Unified 10-Layer Post-Language AI Decalogy Rust Engine, Safetensors Executor, MCP Server & HTTP Firewall Proxy",
+  "title": "Neuralese-SDK v4.0.0: Unified 10-Layer Post-Language AI Decalogy Rust Engine, NTP Frames v0.1-v0.3, Safetensors Executor, MCP Server & HTTP Firewall Proxy",
+  "description": "<p>Neuralese-SDK v4.0.0: zero-dependency Rust CLI (<code>neuralese-cli</code>) and pure-Python package (<code>neuralese-sdk</code>) implementing three NTP frame versions — v0.1 (52 B, 64-bit custom keyed MAC), v0.2 (76 B, RFC 2104 HMAC-SHA-256-128 with kid, basis_id and 64-packet anti-replay) and v0.3 (76 B, RFC 8439 ChaCha20-Poly1305 AEAD payload encryption + RFC 5869 HKDF-SHA-256 subkeys + anti-replay) — plus a 10-layer Decalogy self-test, native <code>.safetensors</code> executor, SSPJ firewall proxy on 127.0.0.1:17890 and JSON-RPC 2.0 MCP server. Claims C12 and C22. Both implementations are author-written; default keys are public test keys; v0.3 is pre-shared-key only with no forward secrecy. External independent reproductions: 0 as of 2026-12-17.</p>",
   "upload_type": "software",
   "license": "MIT",
-  "version": "3.0.0",
-  "publication_date": "2026-12-15",
-  "creators": [{"name": "Song Nguyệt"}],
-  "keywords": ["neuralese", "post-language-ai", "safetensors", "mcp-server", "rust", "firewall-proxy"]
+  "version": "4.0.0",
+  "publication_date": "2026-12-17",
+  "creators": [
+    {
+      "name": "Song Nguyệt",
+      "affiliation": "Independent Post-Language AI Research"
+    }
+  ],
+  "keywords": [
+    "neuralese",
+    "post-language-ai",
+    "rust",
+    "python",
+    "chacha20-poly1305",
+    "hkdf-sha-256",
+    "safetensors",
+    "mcp-server",
+    "firewall-proxy"
+  ],
+  "related_identifiers": [
+    {
+      "relation": "isSupplementedBy",
+      "identifier": "https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md",
+      "scheme": "url"
+    },
+    {
+      "relation": "isSupplementedBy",
+      "identifier": "https://github.com/song-nguyet/song-nguyet.github.io/blob/main/ROADMAP.md",
+      "scheme": "url"
+    },
+    {
+      "relation": "isDocumentedBy",
+      "identifier": "https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md",
+      "scheme": "url"
+    }
+  ],
+  "notes": "Claim status: measured (internal) for C12 (10-layer synthetic self-test) and C22 (NTP v0.3 dual-implementation conformance); not a production or independent audit. External independent reproductions: 0 as of 2026-12-17. Never use the built-in reference keys for real deployments."
 }

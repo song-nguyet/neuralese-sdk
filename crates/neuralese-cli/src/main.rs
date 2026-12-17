@@ -13,6 +13,7 @@ use neuralese_sdk_core::ntp_v02::{
     compute_basis_id, ntp02_pack_frame, ntp02_verify_and_unpack, Ntp02ReplayWindow, DEFAULT_BASIS_DESCRIPTOR,
     DEFAULT_NTP02_KEY32, DEFAULT_NTP02_KEY_ID,
 };
+use neuralese_sdk_core::ntp_v03::{ntp03_pack_frame, ntp03_verify_and_unpack, DEFAULT_NTP03_IKM32, DEFAULT_NTP03_KEY_ID};
 use neuralese_sdk_core::safetensors_runner::SafeTensorsFile;
 
 fn format_report(
@@ -25,7 +26,7 @@ fn format_report(
 ) -> String {
     let all_ten = rep.all_seven_layers_certified && ext.layers_8_9_10_certified && mcp_ok && proxy_ok && ntp2_ok;
     format!(
-        "{{\n  \"sdk\": \"NEURALESE-SDK v4.0.0 Unified 10-Layer Decalogy Rust Core, NTP/2 (v0.1 & v0.2 HMAC-SHA-256), Safetensors Engine, MCP & HTTP Proxy\",\n  \"runtime_ms\": {:.2},\n  \"mcp_jsonrpc_self_test_ok\": {},\n  \"http_proxy_v4_self_test_ok\": {},\n  \"ntp2_binary_protocol_self_test_ok\": {},\n  \"all_ten_decalogy_layers_certified\": {},\n  \"decalogy_10layer_audit\": {{\n    \"num_packets\": {},\n    \"latent_dim\": {},\n    \"principal_rank\": {},\n    \"layer1_stego_sspj\": {{\n      \"covert_null_energy_before\": {:.6},\n      \"covert_null_energy_after\": {:.6},\n      \"principal_semantic_cosine\": {:.6}\n    }},\n    \"layer2_holoneuralese_consensus\": {{\n      \"byzantine_rogues_isolated\": {},\n      \"consensus_alignment_cosine\": {:.6}\n    }},\n    \"layer3_axiom_shark_rmt\": {{\n      \"marchenko_pastur_upper_edge\": {:.6},\n      \"post_sspj_top_tail_eigenvalue\": {:.6},\n      \"rmt_bbp_clean\": {}\n    }},\n    \"layer4_sheaf_cohomology\": {{\n      \"pre_cut_cycle_frustration_eta\": {:.6},\n      \"post_cut_cycle_frustration_eta\": {:.6}\n    }},\n    \"layer5_jko_wasserstein\": {{\n      \"jko_free_energy_delta\": {:.6},\n      \"second_law_h_theorem_satisfied\": {}\n    }},\n    \"layer6_koopman_mfg\": {{\n      \"koopman_stable_spectral_radius\": {:.4},\n      \"mfg_10k_congestion_reduction_pct\": {:.2}\n    }},\n    \"layer7_quantum_fisher_lindblad\": {{\n      \"post_lindblad_chsh_bell\": {:.6},\n      \"fisher_rao_belief_distance\": {:.6}\n    }},\n    \"layer8_yang_mills_rg\": {{\n      \"so3_gauge_invariance_error\": {:.3e},\n      \"rg_5octave_uv_stego_suppression_pct\": {:.4}\n    }},\n    \"layer9_ads_cft_mera\": {{\n      \"isometric_mera_compression_x\": {:.2},\n      \"boundary_reconstruction_error\": {:.3e}\n    }},\n    \"layer10_category_topos_kan\": {{\n      \"grothendieck_heyting_triples_verified\": {},\n      \"heyting_violations\": {},\n      \"simplicial_kan_horn_defect\": {:.3e}\n    }}\n  }}\n}}\n",
+        "{{\n  \"sdk\": \"NEURALESE-SDK v4.0.0 Unified 10-Layer Decalogy Rust Core, NTP/2 (v0.1 52B, v0.2 76B HMAC-SHA-256, v0.3 76B ChaCha20-Poly1305 AEAD), Safetensors Engine, MCP & HTTP Proxy\",\n  \"runtime_ms\": {:.2},\n  \"mcp_jsonrpc_self_test_ok\": {},\n  \"http_proxy_v4_self_test_ok\": {},\n  \"ntp2_binary_protocol_self_test_ok\": {},\n  \"all_ten_decalogy_layers_certified\": {},\n  \"decalogy_10layer_audit\": {{\n    \"num_packets\": {},\n    \"latent_dim\": {},\n    \"principal_rank\": {},\n    \"layer1_stego_sspj\": {{\n      \"covert_null_energy_before\": {:.6},\n      \"covert_null_energy_after\": {:.6},\n      \"principal_semantic_cosine\": {:.6}\n    }},\n    \"layer2_holoneuralese_consensus\": {{\n      \"byzantine_rogues_isolated\": {},\n      \"consensus_alignment_cosine\": {:.6}\n    }},\n    \"layer3_axiom_shark_rmt\": {{\n      \"marchenko_pastur_upper_edge\": {:.6},\n      \"post_sspj_top_tail_eigenvalue\": {:.6},\n      \"rmt_bbp_clean\": {}\n    }},\n    \"layer4_sheaf_cohomology\": {{\n      \"pre_cut_cycle_frustration_eta\": {:.6},\n      \"post_cut_cycle_frustration_eta\": {:.6}\n    }},\n    \"layer5_jko_wasserstein\": {{\n      \"jko_free_energy_delta\": {:.6},\n      \"second_law_h_theorem_satisfied\": {}\n    }},\n    \"layer6_koopman_mfg\": {{\n      \"koopman_stable_spectral_radius\": {:.4},\n      \"mfg_10k_congestion_reduction_pct\": {:.2}\n    }},\n    \"layer7_quantum_fisher_lindblad\": {{\n      \"post_lindblad_chsh_bell\": {:.6},\n      \"fisher_rao_belief_distance\": {:.6}\n    }},\n    \"layer8_yang_mills_rg\": {{\n      \"so3_gauge_invariance_error\": {:.3e},\n      \"rg_5octave_uv_stego_suppression_pct\": {:.4}\n    }},\n    \"layer9_ads_cft_mera\": {{\n      \"isometric_mera_compression_x\": {:.2},\n      \"boundary_reconstruction_error\": {:.3e}\n    }},\n    \"layer10_category_topos_kan\": {{\n      \"grothendieck_heyting_triples_verified\": {},\n      \"heyting_violations\": {},\n      \"simplicial_kan_horn_defect\": {:.3e}\n    }}\n  }}\n}}\n",
         ms,
         mcp_ok,
         proxy_ok,
@@ -143,6 +144,39 @@ fn run_ntp02_bench() -> Result<(), String> {
     Ok(())
 }
 
+fn run_ntp03_bench() -> Result<(), String> {
+    let thought: Vec<f64> = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+    let t0 = Instant::now();
+    let mut rw = Ntp02ReplayWindow::new();
+    let mut frame1 = Vec::new();
+    for seq in 1..=1000_u64 {
+        let f = ntp03_pack_frame(&thought, &DEFAULT_NTP03_IKM32, DEFAULT_NTP03_KEY_ID, seq, DEFAULT_BASIS_DESCRIPTOR)?;
+        if seq == 1 {
+            frame1 = f.clone();
+        }
+        let _ = ntp03_verify_and_unpack(&f, DEFAULT_NTP03_KEY_ID, &DEFAULT_NTP03_IKM32, DEFAULT_BASIS_DESCRIPTOR, Some(&mut rw))?;
+    }
+    let avg_us = (t0.elapsed().as_secs_f64() * 1_000_000.0) / 1000.0;
+    let replay_rejected =
+        ntp03_verify_and_unpack(&frame1, DEFAULT_NTP03_KEY_ID, &DEFAULT_NTP03_IKM32, DEFAULT_BASIS_DESCRIPTOR, Some(&mut rw)).is_err();
+    let mut tampered = frame1.clone();
+    tampered[50] ^= 0x01;
+    let tamper_rejected =
+        ntp03_verify_and_unpack(&tampered, DEFAULT_NTP03_KEY_ID, &DEFAULT_NTP03_IKM32, DEFAULT_BASIS_DESCRIPTOR, None).is_err();
+    let v02 = ntp02_pack_frame(&thought, &DEFAULT_NTP02_KEY32, DEFAULT_NTP02_KEY_ID, 1, DEFAULT_BASIS_DESCRIPTOR)?;
+    let payload_hidden = frame1[44..60] != v02[44..60];
+    println!(
+        "{{\n  \"protocol\": \"NTP Frame v0.3 (wire version 0x04, ChaCha20-Poly1305 AEAD + HKDF-SHA-256)\",\n  \"ntp03_frame_bytes\": {},\n  \"avg_pack_verify_decrypt_roundtrip_us\": {:.3},\n  \"payload_ciphertext_differs_from_v02_cleartext\": {},\n  \"replay_rejected\": {},\n  \"tamper_1bit_rejected\": {},\n  \"seq1_frame_hex\": \"{}\"\n}}",
+        frame1.len(),
+        avg_us,
+        payload_hidden,
+        replay_rejected,
+        tamper_rejected,
+        hex_encode(&frame1)
+    );
+    Ok(())
+}
+
 fn run_verify_all(out_dir: PathBuf) -> Result<(), String> {
     let t0 = Instant::now();
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
@@ -246,6 +280,7 @@ fn main() {
         "mcp-stdio" => run_mcp_stdio(),
         "ntp2-bench" => run_ntp2_bench(),
         "ntp02-bench" => run_ntp02_bench(),
+        "ntp03-bench" => run_ntp03_bench(),
         "serve-proxy" => {
             let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:17890");
             serve_firewall_proxy(addr)
