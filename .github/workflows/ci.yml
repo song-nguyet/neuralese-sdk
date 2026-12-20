@@ -19,3 +19,30 @@ jobs:
           ./target/release/neuralese-cli verify-all ./artifacts
           pip install --quiet numpy
           PYTHONPATH=python python3 -c "import numpy as np; from neuralese_sdk import OllamaSafetensorsHeptalogyBridge; b = OllamaSafetensorsHeptalogyBridge(); r = b.audit_tensor(np.random.randn(32, 128).astype(np.float32), 64); d = r['decalogy_10layer_audit']; assert d['layer3_axiom_shark_rmt']['rmt_bbp_clean'] and d['layer10_category_topos_kan']['heyting_violations'] == 0 and d['layer9_ads_cft_mera']['isometric_mera_compression_x'] == 16.0"
+
+  build-python-package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel, then check metadata
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          python -m twine check dist/*
+      - name: Install the built wheel and import the package
+        run: |
+          python -m pip install --force-reinstall dist/*.whl
+          python -c "import neuralese_sdk; print('neuralese_sdk', neuralese_sdk.__version__)"
+          python -c "from neuralese_sdk import ntp2, ntp02, ntp03; print('NTP codecs import OK')"
+      - name: Verify the wheel contains the pure-Python package
+        run: |
+          python - <<'PY'
+          import glob, zipfile
+          wheel = glob.glob("dist/*.whl")[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          assert any(n.startswith("neuralese_sdk/") for n in names), names
+          print(wheel, "OK", len(names), "files")
+          PY

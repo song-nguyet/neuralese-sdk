@@ -4,7 +4,7 @@
 
 ## Recommended: trusted publishing (no token)
 
-The repository contains `.github/workflows/publish_pypi.yml`. It builds the sdist/wheel, runs `twine check`, and publishes with `pypa/gh-action-pypi-publish` using GitHub OIDC. No PyPI password or API token is stored in GitHub.
+The repository contains `.github/workflows/publish_pypi.yml`. It builds the sdist/wheel, runs `twine check`, and publishes with `pypa/gh-action-pypi-publish` using GitHub OIDC. No PyPI password or API token is stored in GitHub. The same build/check/install path runs in CI on every push, so packaging breakage is caught before a release.
 
 ### One-time setup (owner, web UI)
 
