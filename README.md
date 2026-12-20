@@ -37,7 +37,11 @@ python3 -m pip wheel --no-deps -w dist .
 python3 -m pip install dist/neuralese_sdk-4.1.0-py3-none-any.whl
 ```
 
-The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte codec, `ntp02` v0.2 76-byte `HMAC-SHA-256-128` + anti-replay codec, `ntp03` v0.3 76-byte `ChaCha20-Poly1305` AEAD + `HKDF-SHA-256` + anti-replay codec, `lens` Logit Lens & non-negative concept-mixture interpretability toolkit, and `bridge`). `neuralese_sdk.ntp2`, `ntp02` and `ntp03` use only the Python standard library and reproduce the 52-byte [NTP frame v0.1](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md), 76-byte [NTP frame v0.2](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) and 76-byte [NTP frame v0.3](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) test vectors byte-for-byte. Publication to PyPI is pending a maintainer token.
+The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte codec, `ntp02` v0.2 76-byte `HMAC-SHA-256-128` + anti-replay codec, `ntp03` v0.3 76-byte `ChaCha20-Poly1305` AEAD + `HKDF-SHA-256` + anti-replay codec, `lens` Logit Lens & non-negative concept-mixture interpretability toolkit, and `bridge`). `neuralese_sdk.ntp2`, `ntp02` and `ntp03` use only the Python standard library and reproduce the 52-byte [NTP frame v0.1](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md), 76-byte [NTP frame v0.2](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) and 76-byte [NTP frame v0.3](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) test vectors byte-for-byte. Publication to PyPI is pending the one-time trusted-publisher setup; see [PYPI.md](PYPI.md). The workflow needs no stored token.
+
+## Publishing to PyPI
+
+PyPI publication is prepared but not yet done. The `.github/workflows/publish_pypi.yml` workflow builds the sdist/wheel, runs `twine check`, and publishes via GitHub OIDC trusted publishing. The owner only needs to add the pending trusted publisher on PyPI once, then run the workflow with ref `v4.1.0`. Full steps, verification commands and the token fallback are in **[PYPI.md](PYPI.md)**.
 
 ## NTP frame versions in this release
 

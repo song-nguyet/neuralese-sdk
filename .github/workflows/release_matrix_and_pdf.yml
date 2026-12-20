@@ -1,11 +1,15 @@
-name: Release Multi-OS Binaries, Python Wheel & LaTeX Paper PDF
+name: Build & Attach Release Assets
 
 on:
-  push:
-    branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
-    # Do not trigger on release events: editing release notes fired a rebuild
-    # from the immutable v4.0.0 tag (bc76fd9) and overwrote newer assets.
+    inputs:
+      tag:
+        description: "Existing release tag to attach assets to (e.g. v4.1.0)"
+        required: true
+        default: "v4.1.0"
+        type: string
 
 permissions:
   contents: write
@@ -14,7 +18,10 @@ jobs:
   build-paper-and-wheel:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the release tag (or the requested tag on manual dispatch)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - name: Compile Neuralese_SDK_Architecture_v4.0.pdf & Build Python Wheel
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh
@@ -34,9 +41,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.event.release.tag_name }}"
-          if [ -z "$TAG" ]; then TAG="v4.1.0"; fi
-          gh release upload "$TAG" Neuralese_SDK_Architecture_v4.0.pdf dist/* --clobber || true
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.event.release.tag_name }}"; fi
+          if [ -z "$TAG" ]; then echo "No release tag resolved; refusing to upload." >&2; exit 1; fi
+          gh release upload "$TAG" Neuralese_SDK_Architecture_v4.0.pdf dist/* --clobber
 
   build-native-binaries:
     strategy:
@@ -54,7 +62,10 @@ jobs:
             asset: neuralese-cli-windows-x86_64.exe
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out the release tag (or the requested tag on manual dispatch)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -76,6 +87,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ github.event.release.tag_name }}"
-          if [ -z "$TAG" ]; then TAG="v4.1.0"; fi
-          gh release upload "$TAG" ${{ matrix.asset }} --clobber || true
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then TAG="${{ github.event.release.tag_name }}"; fi
+          if [ -z "$TAG" ]; then echo "No release tag resolved; refusing to upload." >&2; exit 1; fi
+          gh release upload "$TAG" ${{ matrix.asset }} --clobber
