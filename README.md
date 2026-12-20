@@ -1,4 +1,4 @@
-# NEURALESE-SDK v4.0 — `NTP` Frames v0.1–v0.3 (52B / 76B HMAC / 76B AEAD), WebGPU WGSL, Unified 10-Layer Rust CLI, Pure-Python Wheel, MCP & SSPJ Firewall Proxy v1 (`127.0.0.1:17890`)
+# NEURALESE-SDK v4.1 — `NTP` Frames v0.1–v0.3 (52B / 76B HMAC / 76B AEAD), WebGPU WGSL, Unified 10-Layer Rust CLI, Pure-Python Wheel, MCP & SSPJ Firewall Proxy v1 (`127.0.0.1:17890`)
 
 <p align="center">
   <a href="https://github.com/song-nguyet/neuralese-sdk/actions"><img src="https://img.shields.io/github/actions/workflow/status/song-nguyet/neuralese-sdk/ci.yml?branch=main&label=10-Layer%20Decalogy%20SDK%20CI" alt="CI Status" /></a>
@@ -15,7 +15,7 @@
   <b>One Zero-Dependency Native Binary (<code>neuralese-cli</code>) + <code>NTP</code> Frame v0.1/v0.2/v0.3 (52B; 76B HMAC-SHA-256-128; 76B ChaCha20-Poly1305 AEAD) in Rust + Pure-Python (<code>neuralese_sdk.ntp2/ntp02/ntp03</code>) + Native <code>.safetensors</code> (<code>F32</code>/<code>BF16</code>) Executor + SSPJ Firewall Proxy v1 (<code>127.0.0.1:17890</code>) + JSON-RPC 2.0 <code>stdio</code> MCP Server.</b><br/>
   <a href="https://song-nguyet.github.io/neuralese-sdk/"><b>🚀 Interactive NTP/2 &amp; WebGPU WGSL Playground</b></a> •
   <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.0.0/Neuralese_SDK_Architecture_v4.0.pdf"><b>📄 Architecture Paper PDF (v4.0)</b></a> •
-  <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.0.0/neuralese_sdk-4.0.0-py3-none-any.whl"><b>🐍 Python Wheel (.whl)</b></a> •
+  <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.1.0/neuralese_sdk-4.1.0-py3-none-any.whl"><b>🐍 Python Wheel (.whl)</b></a> •
   <a href="https://song-nguyet.github.io/"><b>🌐 13-Repo 3D Hub</b></a>
 </p>
 
@@ -29,12 +29,12 @@
 The Python distribution name is **`neuralese-sdk`**. The PyPI name **`neuralese` is not available**: as of 2026-12-16 it belongs to an unrelated programming-language package (`neuralese 0.1.0`). Do not run `pip install neuralese` expecting this project.
 
 ```bash
-# Option A: Install the prebuilt pure-Python wheel directly from the v4.0.0 GitHub Release
-python3 -m pip install https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.0.0/neuralese_sdk-4.0.0-py3-none-any.whl
+# Option A: Install the prebuilt pure-Python wheel directly from the v4.1.0 GitHub Release
+python3 -m pip install https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.1.0/neuralese_sdk-4.1.0-py3-none-any.whl
 
 # Option B: Build locally from this repo
 python3 -m pip wheel --no-deps -w dist .
-python3 -m pip install dist/neuralese_sdk-4.0.0-py3-none-any.whl
+python3 -m pip install dist/neuralese_sdk-4.1.0-py3-none-any.whl
 ```
 
 The wheel contains the pure-Python `neuralese_sdk` package (`ntp2` v0.1 52-byte codec, `ntp02` v0.2 76-byte `HMAC-SHA-256-128` + anti-replay codec, `ntp03` v0.3 76-byte `ChaCha20-Poly1305` AEAD + `HKDF-SHA-256` + anti-replay codec, `lens` Logit Lens & non-negative concept-mixture interpretability toolkit, and `bridge`). `neuralese_sdk.ntp2`, `ntp02` and `ntp03` use only the Python standard library and reproduce the 52-byte [NTP frame v0.1](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md), 76-byte [NTP frame v0.2](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) and 76-byte [NTP frame v0.3](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) test vectors byte-for-byte. Publication to PyPI is pending a maintainer token.
@@ -51,7 +51,7 @@ All three versions keep 76/52-byte fixed frames and are implemented in both zero
 
 ---
 
-## Quickstart (`v4.0.0`)
+## Quickstart (`v4.1.0`)
 
 ```bash
 # 1. Run full 10-Layer Decalogy mathematical verification, MCP & HTTP proxy self-tests (< 6 ms)
@@ -80,7 +80,7 @@ All three versions keep 76/52-byte fixed frames and are implemented in both zero
 ```
 
 ## Giải Thích Bằng Tiếng Việt
-**NEURALESE-SDK (`v4.0.0`)** cung cấp ba phiên bản khung dây **NTP**: **v0.1 (`52` bytes, MAC 64-bit + SSPJ + MERA 16×)**, **v0.2 (`76` bytes, RFC 2104 `HMAC-SHA-256-128` + `kid` + `basis_id` + chống replay)** và **v0.3 (`76` bytes, RFC 8439 `ChaCha20-Poly1305` AEAD mã hoá payload + RFC 5869 `HKDF-SHA-256` + chống replay)** cùng lúc trên **Rust 0-dependency (`neuralese-cli`)** và **Python thuần (`neuralese_sdk.ntp2/ntp02/ntp03`)**, kết hợp **Tường lửa `SSPJ` Proxy v1 (`127.0.0.1:17890`)** tương thích trực tiếp Ollama (`/api/embed`, `/v1/audit-log`, `/v2/ntp2-relay`, `/v2/ntp03-pack`, `/v2/ntp03-verify-unpack`), đọc thẳng `.safetensors` (`F32`/`BF16`), **WebGPU WGSL Compute Shader** và **JSON-RPC 2.0 MCP Server**. Lưu ý: cả hai bản cài đặt đều do tác giả viết; v0.3 chỉ dùng khoá chia sẻ trước, chưa có trao đổi khoá DH/forward secrecy; khoá mặc định trong mã là khoá kiểm thử công khai, không dùng cho môi trường thật.
+**NEURALESE-SDK (`v4.1.0`)** cung cấp ba phiên bản khung dây **NTP**: **v0.1 (`52` bytes, MAC 64-bit + SSPJ + MERA 16×)**, **v0.2 (`76` bytes, RFC 2104 `HMAC-SHA-256-128` + `kid` + `basis_id` + chống replay)** và **v0.3 (`76` bytes, RFC 8439 `ChaCha20-Poly1305` AEAD mã hoá payload + RFC 5869 `HKDF-SHA-256` + chống replay)** cùng lúc trên **Rust 0-dependency (`neuralese-cli`)** và **Python thuần (`neuralese_sdk.ntp2/ntp02/ntp03`)**, kết hợp **Tường lửa `SSPJ` Proxy v1 (`127.0.0.1:17890`)** tương thích trực tiếp Ollama (`/api/embed`, `/v1/audit-log`, `/v2/ntp2-relay`, `/v2/ntp03-pack`, `/v2/ntp03-verify-unpack`), đọc thẳng `.safetensors` (`F32`/`BF16`), **WebGPU WGSL Compute Shader** và **JSON-RPC 2.0 MCP Server**. Lưu ý: cả hai bản cài đặt đều do tác giả viết; v0.3 chỉ dùng khoá chia sẻ trước, chưa có trao đổi khoá DH/forward secrecy; khoá mặc định trong mã là khoá kiểm thử công khai, không dùng cho môi trường thật.
 
 ## License
 MIT License — see [LICENSE](LICENSE).

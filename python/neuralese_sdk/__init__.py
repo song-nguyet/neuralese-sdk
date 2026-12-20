@@ -73,4 +73,4 @@ __all__ = [
     "sspj_sanitize_vector",
     "trace_layer_trajectory",
 ]
-__version__ = "4.0.0"
+__version__ = "4.1.0"

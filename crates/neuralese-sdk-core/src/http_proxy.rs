@@ -749,7 +749,7 @@ fn read_full_http_request(stream: &mut TcpStream) -> String {
 
 pub fn serve_firewall_proxy(bind_addr: &str) -> Result<(), String> {
     let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
-    eprintln!("[neuralese-sdk v4.0.0] SSPJ Firewall Proxy v1 + NTP/2 LAN Gateway listening on http://{bind_addr}");
+    eprintln!("[neuralese-sdk v4.1.0] SSPJ Firewall Proxy v1 (NTP v0.1/v0.2/v0.3) + NTP/2 LAN Gateway listening on http://{bind_addr}");
     for stream_res in listener.incoming() {
         let mut stream = match stream_res {
             Ok(s) => s,
