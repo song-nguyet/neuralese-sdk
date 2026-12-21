@@ -21,6 +21,7 @@
 
 > **Two layers in one package:** the zero-dependency `neuralese-cli` verifies all **10 Decalogy layers** and serves the `NTP` + `SSPJ` HTTP gateway, while the Python package **`neuralese-sdk`** bundles the pure-stdlib **`neuralese_sdk.ntp2`** (v0.1 52-byte), **`ntp02`** (v0.2 76-byte `HMAC-SHA-256-128`) and **`ntp03`** (v0.3 76-byte `ChaCha20-Poly1305` AEAD + `HKDF-SHA-256`) codecs, `lens` and **`OllamaSafetensorsHeptalogyBridge`** (`python/neuralese_sdk/bridge.py`) — zero Rust subprocess.
 > **📋 Evidence status (Baseline 2026):** claim IDs, seeds, artifacts and limits live in the [claims ledger](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md); frame specifications in [NTP.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) (v0.1), [NTP-v0.2.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) (v0.2) and [NTP-v0.3.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) (v0.3); rerun instructions in [REPRO.md](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/REPRO.md). **External independent reproductions: 0** (2026-12-17). This repository's Rust/Python implementations are author-written self-tests for **C12** and **C22**, not a production or independent audit.
+> **Zenodo archive:** `v4.1.0` — [`10.5281/zenodo.25434157`](https://doi.org/10.5281/zenodo.25434157).
 
 ---
 
