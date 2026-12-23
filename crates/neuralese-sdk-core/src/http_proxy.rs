@@ -221,10 +221,10 @@ pub fn handle_http_request(raw_req: &str) -> String {
         let rep10 = run_decalogy_layers_8_9_10();
         let ok = rep7.all_seven_layers_certified && rep10.layers_8_9_10_certified;
         let json = format!(
-            "{{\"status\":\"ok\",\"firewall\":\"neuralese-sdk-v4.0\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4\",\"layers\":10,\"all_certified\":{},\"post_lindblad_chsh\":{:.4},\"mera_compression_x\":{:.1},\"heyting_triples_verified\":{}}}",
+            "{{\"status\":\"ok\",\"firewall\":\"neuralese-sdk-v4.2.0\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4\",\"layers\":10,\"all_certified\":{},\"post_lindblad_chsh\":{:.4},\"mera_compression_x\":{:.1},\"heyting_triples_verified\":{}}}",
             ok, rep7.post_lindblad_chsh_bell, rep10.mera_compression_ratio_x, rep10.heyting_triples_verified
         );
-        return http_json_response("200 OK", "Active-NTP2-v4.0", &json);
+        return http_json_response("200 OK", "Active-NTP2-v4.2.0", &json);
     }
 
     if method == "GET" && path == "/v1/audit-log" {
