@@ -172,6 +172,7 @@ impl SafeTensorsFile {
         };
 
         let mut entries = Vec::new();
+        let data_len = raw.len() - (8 + hlen);
         for (name, val) in pairs {
             if name == "__metadata__" {
                 continue;
@@ -198,6 +199,23 @@ impl SafeTensorsFile {
                             }
                         }
                         _ => {}
+                    }
+                }
+                if dtype.is_empty() || start > end || end > data_len {
+                    return Err(format!("Invalid safetensors metadata for tensor '{name}'"));
+                }
+                let element_size = match dtype.as_str() {
+                    "F32" => Some(4usize),
+                    "BF16" => Some(2usize),
+                    _ => None,
+                };
+                if let Some(element_size) = element_size {
+                    let elements = shape.iter().try_fold(1usize, |acc, &n| acc.checked_mul(n))
+                        .ok_or_else(|| format!("Tensor '{name}' shape overflows usize"))?;
+                    let expected_bytes = elements.checked_mul(element_size)
+                        .ok_or_else(|| format!("Tensor '{name}' byte size overflows usize"))?;
+                    if expected_bytes != end - start {
+                        return Err(format!("Tensor '{name}' shape does not match data_offsets"));
                     }
                 }
                 entries.push(SafeTensorEntry {
@@ -369,5 +387,16 @@ mod tests {
         assert_eq!((d_in, d_out, y.len()), (4, 3, 3));
         let norm: f32 = y.iter().map(|v| v * v).sum::<f32>().sqrt();
         assert!((norm - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_rejects_shape_offset_mismatch() {
+        let hdr = br#"{"bad":{"dtype":"F32","shape":[4,3],"data_offsets":[0,4]}}"#;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(hdr.len() as u64).to_le_bytes());
+        buf.extend_from_slice(hdr);
+        buf.extend_from_slice(&0.0f32.to_le_bytes());
+        let err = SafeTensorsFile::from_bytes(&buf).unwrap_err();
+        assert!(err.contains("shape does not match data_offsets"));
     }
 }

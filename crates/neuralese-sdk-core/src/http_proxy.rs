@@ -453,10 +453,13 @@ pub fn handle_http_request(raw_req: &str) -> String {
     }
 
     if method == "POST" && path == "/v2/ntp2-verify-unpack" {
-        let hex = extract_string_field(body, "frame_hex").unwrap_or_else(|| {
-            let sample: Vec<f64> = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
-            hex_encode(&ntp2_pack_holographic_frame(&sample, DEFAULT_NTP2_KEY))
-        });
+        let Some(hex) = extract_string_field(body, "frame_hex") else {
+            return http_json_response(
+                "400 Bad Request",
+                "NTP/2-Missing-Frame",
+                "{\"ntp2_verified\":false,\"error\":\"missing frame_hex\"}",
+            );
+        };
         match hex_decode(&hex).and_then(|b| ntp2_verify_and_unpack(&b, DEFAULT_NTP2_KEY)) {
             Ok(unp) => {
                 record_audit(
@@ -748,6 +751,11 @@ fn read_full_http_request(stream: &mut TcpStream) -> String {
 }
 
 pub fn serve_firewall_proxy(bind_addr: &str) -> Result<(), String> {
+    let host = bind_addr.rsplit_once(':').map(|(host, _)| host).unwrap_or(bind_addr);
+    let host = host.trim_matches(['[', ']']);
+    if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
+        return Err("refusing non-loopback proxy bind with public reference keys; bind to loopback or configure a deployment key".to_string());
+    }
     let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
     eprintln!("[neuralese-sdk v4.1.0] SSPJ Firewall Proxy v1 (NTP v0.1/v0.2/v0.3) + NTP/2 LAN Gateway listening on http://{bind_addr}");
     for stream_res in listener.incoming() {
@@ -775,12 +783,17 @@ mod tests {
         assert!(h.contains("\"protocol\":\"NTP/2\""));
         let p = handle_http_request("POST /v2/ntp2-pack HTTP/1.1\r\n\r\n{}");
         assert!(p.contains("\"ntp2_wire_bytes\":52"));
-        let u = handle_http_request("POST /v2/ntp2-verify-unpack HTTP/1.1\r\n\r\n{}");
+        let frame_start = p.find("\"frame_hex\":\"").unwrap() + 13;
+        let frame_hex = &p[frame_start..frame_start + 104];
+        let u = handle_http_request(&format!("POST /v2/ntp2-verify-unpack HTTP/1.1\r\n\r\n{{\"frame_hex\":\"{frame_hex}\"}}"));
         assert!(u.contains("\"ntp2_verified\":true"));
         let bad = handle_http_request(
             "POST /v2/ntp2-verify-unpack HTTP/1.1\r\n\r\n{\"frame_hex\":\"4e545032021f40000400040000000000000000000000000000000000000000000000000000000000000000000000000000000000\"}",
         );
         assert!(bad.contains("400 Bad Request"));
+        let missing_frame = handle_http_request("POST /v2/ntp2-verify-unpack HTTP/1.1\r\n\r\n{}");
+        assert!(missing_frame.contains("400 Bad Request"));
+        assert!(missing_frame.contains("missing frame_hex"));
 
         let emb = handle_http_request(
             "POST /api/embed HTTP/1.1\r\n\r\n{\"model\":\"smollm2:135m\",\"input\":\"local agent relay\"}",
@@ -804,5 +817,11 @@ mod tests {
         let req = format!("POST /v2/ntp03-verify-unpack HTTP/1.1\r\n\r\n{{\"frame_hex\":\"{hex3}\"}}");
         assert!(handle_http_request(&req).contains("\"ntp03_verified\":true"));
         assert!(handle_http_request(&req).contains("400 Bad Request"), "replayed v0.3 frame must be rejected");
+    }
+
+    #[test]
+    fn test_proxy_refuses_non_loopback_bind_with_reference_keys() {
+        let err = serve_firewall_proxy("0.0.0.0:0").unwrap_err();
+        assert!(err.contains("non-loopback"));
     }
 }
