@@ -24,8 +24,14 @@ use crate::ntp_v02::{
     DEFAULT_NTP02_KEY_ID,
 };
 use crate::ntp_v03::{ntp03_pack_frame, ntp03_verify_and_unpack, DEFAULT_NTP03_IKM32, DEFAULT_NTP03_KEY_ID};
+use crate::ntp_v04::{load_psk_from_env, Ntp04Session};
 
 const DEFAULT_NTP2_KEY: u64 = 0x2026_1216_CAFE_BEEF;
+
+fn ntp04_session_store() -> &'static Mutex<Option<Ntp04Session>> {
+    static SESS4: OnceLock<Mutex<Option<Ntp04Session>>> = OnceLock::new();
+    SESS4.get_or_init(|| Mutex::new(None))
+}
 
 fn replay_store_v03() -> &'static Mutex<(u64, Ntp02ReplayWindow)> {
     static REPLAY3: OnceLock<Mutex<(u64, Ntp02ReplayWindow)>> = OnceLock::new();
@@ -215,7 +221,7 @@ pub fn handle_http_request(raw_req: &str) -> String {
         let rep10 = run_decalogy_layers_8_9_10();
         let ok = rep7.all_seven_layers_certified && rep10.layers_8_9_10_certified;
         let json = format!(
-            "{{\"status\":\"ok\",\"firewall\":\"neuralese-sdk-v4.0\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3\",\"layers\":10,\"all_certified\":{},\"post_lindblad_chsh\":{:.4},\"mera_compression_x\":{:.1},\"heyting_triples_verified\":{}}}",
+            "{{\"status\":\"ok\",\"firewall\":\"neuralese-sdk-v4.0\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4\",\"layers\":10,\"all_certified\":{},\"post_lindblad_chsh\":{:.4},\"mera_compression_x\":{:.1},\"heyting_triples_verified\":{}}}",
             ok, rep7.post_lindblad_chsh_bell, rep10.mera_compression_ratio_x, rep10.heyting_triples_verified
         );
         return http_json_response("200 OK", "Active-NTP2-v4.0", &json);
@@ -424,6 +430,150 @@ pub fn handle_http_request(raw_req: &str) -> String {
                 record_audit("/v2/ntp03-verify-unpack", "REJECTED", hex.len() / 2, 0, err_msg.clone(), "verify_err");
                 let json = format!("{{\"ntp03_verified\":false,\"error\":\"{}\"}}", json_escape(&err_msg));
                 return http_json_response("400 Bad Request", "NTPv0.3-Rejected", &json);
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v2/ntp04-handshake" {
+        let (Some(cp_hex), Some(cn_hex)) = (extract_string_field(body, "c_pub_hex"), extract_string_field(body, "c_nonce_hex")) else {
+            return http_json_response(
+                "400 Bad Request",
+                "NTPv0.4-Bad-Hello",
+                "{\"handshake_ok\":false,\"error\":\"missing c_pub_hex or c_nonce_hex\"}",
+            );
+        };
+        let (Ok(cp_v), Ok(cn_v)) = (hex_decode(&cp_hex), hex_decode(&cn_hex)) else {
+            return http_json_response("400 Bad Request", "NTPv0.4-Bad-Hex", "{\"handshake_ok\":false,\"error\":\"invalid hex\"}");
+        };
+        if cp_v.len() != 32 || cn_v.len() != 32 {
+            return http_json_response("400 Bad Request", "NTPv0.4-Bad-Len", "{\"handshake_ok\":false,\"error\":\"c_pub and c_nonce must be 32 bytes\"}");
+        }
+        let mut c_pub = [0u8; 32]; c_pub.copy_from_slice(&cp_v);
+        let mut c_nonce = [0u8; 32]; c_nonce.copy_from_slice(&cn_v);
+        let psk = match load_psk_from_env() {
+            Ok(p) => p,
+            Err(e) => {
+                return http_json_response(
+                    "500 Internal Server Error",
+                    "NTPv0.4-Bad-PSK",
+                    &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                );
+            }
+        };
+        match Ntp04Session::server_accept_client_hello(&c_pub, &c_nonce, DEFAULT_BASIS_DESCRIPTOR, &psk) {
+            Ok((sess, tr)) => {
+                let auth_label = if tr.auth_mode == 1 { "PSK-bound" } else { "unauthenticated-ephemeral" };
+                if let Ok(mut slot) = ntp04_session_store().lock() {
+                    *slot = Some(sess);
+                }
+                record_audit(
+                    "/v2/ntp04-handshake",
+                    "X25519_SESSION_ESTABLISHED",
+                    64,
+                    0,
+                    format!("sid={} auth={auth_label}", tr.session_id),
+                    "pack",
+                );
+                let json = format!(
+                    "{{\"handshake_ok\":true,\"protocol\":\"NTP-frame-v0.4\",\"wire_version\":\"0x05\",\"kex\":\"X25519 (RFC 7748)\",\"session_id\":{},\"auth_mode\":\"{auth_label}\",\"basis_id\":\"0x{:016x}\",\"s_pub_hex\":\"{}\",\"s_nonce_hex\":\"{}\",\"s_confirm_hex\":\"{}\",\"transcript_hash_hex\":\"{}\"}}",
+                    tr.session_id,
+                    tr.basis_id,
+                    hex_encode(&tr.s_pub),
+                    hex_encode(&tr.s_nonce),
+                    hex_encode(&tr.s_confirm),
+                    hex_encode(&tr.transcript_hash)
+                );
+                return http_json_response("200 OK", "NTPv0.4-X25519-Ready", &json);
+            }
+            Err(e) => {
+                record_audit("/v2/ntp04-handshake", "REJECTED", 0, 0, e.clone(), "verify_err");
+                return http_json_response(
+                    "400 Bad Request",
+                    "NTPv0.4-Handshake-Rejected",
+                    &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                );
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v2/ntp04-pack" {
+        let mut nums = extract_float_array(body);
+        if nums.len() < 64 {
+            nums = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+        }
+        let res = if let Ok(mut slot) = ntp04_session_store().lock() {
+            match slot.as_mut() {
+                Some(sess) => sess.pack_frame(&nums[..64]).map(|f| (sess.session_id, sess.epoch, sess.send_seq, f)),
+                None => Err("no active NTP v0.4 session; call /v2/ntp04-handshake first".to_string()),
+            }
+        } else {
+            Err("session lock poisoned".to_string())
+        };
+        match res {
+            Ok((sid, epoch, seq, frame)) => {
+                record_audit("/v2/ntp04-pack", "SEALED_76B_NTP04_S2C", frame.len(), 256_u64.saturating_sub(frame.len() as u64), format!("sid={sid} ep={epoch} seq={seq}"), "pack");
+                let json = format!(
+                    "{{\"protocol\":\"NTP-frame-v0.4\",\"wire_version\":\"0x05\",\"session_id\":{},\"epoch\":{},\"seq\":{},\"ntp04_wire_bytes\":{},\"frame_hex\":\"{}\"}}",
+                    sid, epoch, seq, frame.len(), hex_encode(&frame)
+                );
+                return http_json_response("200 OK", "NTPv0.4-Sealed-S2C", &json);
+            }
+            Err(e) => {
+                return http_json_response("400 Bad Request", "NTPv0.4-Pack-Rejected", &format!("{{\"error\":\"{}\"}}", json_escape(&e)));
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v2/ntp04-verify-unpack" {
+        let Some(hex) = extract_string_field(body, "frame_hex") else {
+            return http_json_response("400 Bad Request", "NTPv0.4-Missing-Frame", "{\"ntp04_verified\":false,\"error\":\"missing frame_hex\"}");
+        };
+        let res = match hex_decode(&hex) {
+            Ok(bytes) => {
+                if let Ok(mut slot) = ntp04_session_store().lock() {
+                    match slot.as_mut() {
+                        Some(sess) => sess.verify_and_unpack(&bytes),
+                        None => Err("no active NTP v0.4 session; call /v2/ntp04-handshake first".to_string()),
+                    }
+                } else {
+                    Err("session lock poisoned".to_string())
+                }
+            }
+            Err(e) => Err(e),
+        };
+        match res {
+            Ok(unp) => {
+                record_audit("/v2/ntp04-verify-unpack", "DECRYPTED_NTP04_C2S", 76, 0, format!("sid={} ep={} seq={}", unp.session_id, unp.epoch, unp.seq), "verify_ok");
+                let ir = unp.bulk_ir_state.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
+                let json = format!(
+                    "{{\"ntp04_verified\":true,\"session_id\":{},\"epoch\":{},\"seq\":{},\"basis_id\":\"0x{:016x}\",\"bulk_ir_state\":[{ir}]}}",
+                    unp.session_id, unp.epoch, unp.seq, unp.basis_id
+                );
+                return http_json_response("200 OK", "NTPv0.4-Decrypted-C2S", &json);
+            }
+            Err(err_msg) => {
+                record_audit("/v2/ntp04-verify-unpack", "REJECTED", hex.len() / 2, 0, err_msg.clone(), "verify_err");
+                return http_json_response("400 Bad Request", "NTPv0.4-Rejected", &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&err_msg)));
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v2/ntp04-rotate" {
+        let res = if let Ok(mut slot) = ntp04_session_store().lock() {
+            match slot.as_mut() {
+                Some(sess) => sess.rotate().map(|ep| (sess.session_id, ep)),
+                None => Err("no active NTP v0.4 session".to_string()),
+            }
+        } else {
+            Err("session lock poisoned".to_string())
+        };
+        match res {
+            Ok((sid, ep)) => {
+                record_audit("/v2/ntp04-rotate", "EPOCH_ROTATED", 0, 0, format!("sid={sid} new_epoch={ep}"), "pack");
+                return http_json_response("200 OK", "NTPv0.4-Rotated", &format!("{{\"rotated\":true,\"session_id\":{},\"epoch\":{}}}", sid, ep));
+            }
+            Err(e) => {
+                return http_json_response("400 Bad Request", "NTPv0.4-Rotate-Rejected", &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)));
             }
         }
     }
@@ -757,7 +907,7 @@ pub fn serve_firewall_proxy(bind_addr: &str) -> Result<(), String> {
         return Err("refusing non-loopback proxy bind with public reference keys; bind to loopback or configure a deployment key".to_string());
     }
     let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
-    eprintln!("[neuralese-sdk v4.1.0] SSPJ Firewall Proxy v1 (NTP v0.1/v0.2/v0.3) + NTP/2 LAN Gateway listening on http://{bind_addr}");
+    eprintln!("[neuralese-sdk v4.2.0] SSPJ Firewall Proxy v1 (NTP v0.1/v0.2/v0.3/v0.4 X25519) listening on http://{bind_addr}");
     for stream_res in listener.incoming() {
         let mut stream = match stream_res {
             Ok(s) => s,

@@ -17,6 +17,9 @@ jobs:
         run: |
           cargo build --release
           ./target/release/neuralese-cli verify-all ./artifacts
+          ./target/release/neuralese-cli x25519-test
+          ./target/release/neuralese-cli ntp04-bench
+          python3 tests/test_ntp04_x25519_conformance.py
           pip install --quiet numpy
           PYTHONPATH=python python3 -c "import numpy as np; from neuralese_sdk import OllamaSafetensorsHeptalogyBridge; b = OllamaSafetensorsHeptalogyBridge(); r = b.audit_tensor(np.random.randn(32, 128).astype(np.float32), 64); d = r['decalogy_10layer_audit']; assert d['layer3_axiom_shark_rmt']['rmt_bbp_clean'] and d['layer10_category_topos_kan']['heyting_violations'] == 0 and d['layer9_ads_cft_mera']['isometric_mera_compression_x'] == 16.0"
 
@@ -36,7 +39,7 @@ jobs:
         run: |
           python -m pip install --force-reinstall dist/*.whl
           python -c "import neuralese_sdk; print('neuralese_sdk', neuralese_sdk.__version__)"
-          python -c "from neuralese_sdk import ntp2, ntp02, ntp03; print('NTP codecs import OK')"
+          python -c "from neuralese_sdk import ntp2, ntp02, ntp03, ntp04, x25519; print('NTP codecs v0.1-v0.4 + X25519 import OK')"
       - name: Verify the wheel contains the pure-Python package
         run: |
           python - <<'PY'

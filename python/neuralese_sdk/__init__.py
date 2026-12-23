@@ -36,6 +36,22 @@ from .ntp03 import (
     ntp03_pack_frame,
     ntp03_verify_and_unpack,
 )
+from .ntp04 import (
+    NTP04_FRAME_LEN,
+    NTP04_WIRE_VERSION,
+    HandshakeTranscript,
+    Ntp04Session,
+    Ntp04UnpackedFrame,
+    compute_transcript_hash,
+    load_psk_from_env,
+)
+from .x25519 import (
+    X25519_BASEPOINT,
+    generate_keypair as x25519_generate_keypair,
+    x25519,
+    x25519_diffie_hellman,
+    x25519_public_key,
+)
 
 __all__ = [
     "DEFAULT_BASIS_DESCRIPTOR",
@@ -48,19 +64,27 @@ __all__ = [
     "NTP02_WIRE_VERSION",
     "NTP03_FRAME_LEN",
     "NTP03_WIRE_VERSION",
+    "NTP04_FRAME_LEN",
+    "NTP04_WIRE_VERSION",
     "NTP2_FRAME_LEN",
+    "HandshakeTranscript",
     "Ntp02ReplayWindow",
     "Ntp02UnpackedFrame",
     "Ntp03DerivedKeys",
     "Ntp03UnpackedFrame",
+    "Ntp04Session",
+    "Ntp04UnpackedFrame",
     "Ntp2ProxyClient",
     "Ntp2UnpackedFrame",
     "OllamaSafetensorsHeptalogyBridge",
+    "X25519_BASEPOINT",
     "compute_basis_id",
+    "compute_transcript_hash",
     "decompose_concept_mixture",
     "derive_ntp03_subkeys",
     "hmac_sha256_128",
     "keyed_mac64",
+    "load_psk_from_env",
     "logit_lens_decode",
     "mera_isometric_compress_16x",
     "ntp02_pack_frame",
@@ -72,5 +96,9 @@ __all__ = [
     "rmsnorm_vec",
     "sspj_sanitize_vector",
     "trace_layer_trajectory",
+    "x25519",
+    "x25519_diffie_hellman",
+    "x25519_generate_keypair",
+    "x25519_public_key",
 ]
-__version__ = "4.1.0"
+__version__ = "4.2.0"

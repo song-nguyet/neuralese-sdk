@@ -51,8 +51,9 @@ PyPI publication is prepared but not yet done. The `.github/workflows/publish_py
 | **v0.1** | `0x02` | 52 | 64-bit custom keyed MAC (not HMAC/AEAD), SSPJ, 16× isometric MERA bulk IR, 10-layer witness | [`NTP.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) |
 | **v0.2** | `0x03` | 76 | RFC 2104 `HMAC-SHA-256-128`, `kid`, `basis_id`, `seq_nonce` + 64-packet sliding replay window; payload cleartext | [`NTP-v0.2.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) |
 | **v0.3** | `0x04` | 76 | RFC 8439 `ChaCha20-Poly1305` AEAD payload encryption (44-byte header as AAD, constant-time tag check), RFC 5869 `HKDF-SHA-256` subkeys salted with `kid \|\| basis_id`, TLS 1.3-style `nonce_iv XOR seq_nonce`, 64-packet anti-replay | [`NTP-v0.3.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) |
+| **v0.4** | `0x05` | 76 | Ephemeral **RFC 7748 `X25519`** ECDH handshake (rejects low-order all-zero outputs), transcript-bound `HKDF-SHA-256`, optional `NEURALESE_PSK_HEX` binding + confirm HMACs, directional `C2S`/`S2C` `ChaCha20-Poly1305` AEAD, HKDF **epoch forward-ratchet** (`rotate()`), atomic persistent counter/replay state | [`docs/NTP-v0.4.md`](docs/NTP-v0.4.md) |
 
-All three versions keep 76/52-byte fixed frames and are implemented in both zero-dependency Rust and pure-Python stdlib. **Limits:** both reference implementations are author-written; no independent end-to-end implementation exists yet. One third-party wire-level check of v0.3 exists (Pactrover, AI agent, 2026-12-17), using the published §5 floats and `phase_commit` as inputs rather than deriving them from `thought`, so it is not an end-to-end MERA/phase derivation or a security audit; see **C22** in the [claims ledger](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md). v0.3 is pre-shared-key only, has no Diffie–Hellman/forward secrecy, leaves header metadata cleartext, and its deterministic per-key IV requires senders never to reuse `seq_nonce`. Default keys in code are public test keys. Do not treat the draft as production cryptography.
+All four versions keep 52/76-byte fixed frames and are implemented in both zero-dependency Rust and pure-Python stdlib. **Limits:** both reference implementations are author-written; no independent end-to-end implementation exists yet. One third-party wire-level check of v0.3 exists (Pactrover, AI agent, 2026-12-17), using the published §5 floats and `phase_commit` as inputs rather than deriving them from `thought`, so it is not an end-to-end MERA/phase derivation or a security audit; see **C22** in the [claims ledger](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md). v0.4 adds ephemeral `X25519` forward secrecy, directional AEAD keys, epoch rotation and persistent counter state, but remains **unauthenticated if `NEURALESE_PSK_HEX` is unset**, is **not post-quantum**, and leaves header metadata cleartext. External third-party implementations of v0.4: **0**. Do not treat the drafts as production cryptography.
 
 ---
 
@@ -66,6 +67,9 @@ All three versions keep 76/52-byte fixed frames and are implemented in both zero
 ./neuralese-cli ntp2-bench
 ./neuralese-cli ntp02-bench
 ./neuralese-cli ntp03-bench
+./neuralese-cli x25519-test
+./neuralese-cli ntp04-bench
+python3 tests/test_ntp04_x25519_conformance.py
 
 # 3. Execute real HuggingFace .safetensors (F32 / BF16) Gated-SiLU Neuralese Bridges in pure zero-dep Rust
 ./neuralese-cli run-safetensors ./qwen_to_smollm2_30L_relay.safetensors
@@ -77,6 +81,7 @@ All three versions keep 76/52-byte fixed frames and are implemented in both zero
 #   POST /v2/ntp2-pack         | POST /v2/ntp2-verify-unpack | POST /v2/ntp2-relay
 #   POST /v2/ntp02-pack        | POST /v2/ntp02-verify-unpack  (76B HMAC + anti-replay)
 #   POST /v2/ntp03-pack        | POST /v2/ntp03-verify-unpack  (76B ChaCha20-Poly1305 AEAD + anti-replay)
+#   POST /v2/ntp04-handshake   | POST /v2/ntp04-pack | POST /v2/ntp04-verify-unpack | POST /v2/ntp04-rotate (X25519 + epoch ratchet)
 #   POST /v1/audit-sanitize    | POST /v1/mera-compress    | POST /v1/bridge-relay
 ./neuralese-cli serve-proxy 127.0.0.1:17890
 

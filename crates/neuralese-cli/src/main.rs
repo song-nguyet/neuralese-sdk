@@ -14,7 +14,9 @@ use neuralese_sdk_core::ntp_v02::{
     DEFAULT_NTP02_KEY32, DEFAULT_NTP02_KEY_ID,
 };
 use neuralese_sdk_core::ntp_v03::{ntp03_pack_frame, ntp03_verify_and_unpack, DEFAULT_NTP03_IKM32, DEFAULT_NTP03_KEY_ID};
+use neuralese_sdk_core::ntp_v04::{Ntp04Session, Role};
 use neuralese_sdk_core::safetensors_runner::SafeTensorsFile;
+use neuralese_sdk_core::x25519::{x25519_diffie_hellman, x25519_public_key};
 
 fn format_report(
     ms: f64,
@@ -26,7 +28,7 @@ fn format_report(
 ) -> String {
     let all_ten = rep.all_seven_layers_certified && ext.layers_8_9_10_certified && mcp_ok && proxy_ok && ntp2_ok;
     format!(
-        "{{\n  \"sdk\": \"NEURALESE-SDK v4.1.0 Unified 10-Layer Decalogy Rust Core, NTP/2 (v0.1 52B, v0.2 76B HMAC-SHA-256, v0.3 76B ChaCha20-Poly1305 AEAD), Safetensors Engine, MCP & HTTP Proxy\",\n  \"runtime_ms\": {:.2},\n  \"mcp_jsonrpc_self_test_ok\": {},\n  \"http_proxy_v4_self_test_ok\": {},\n  \"ntp2_binary_protocol_self_test_ok\": {},\n  \"all_ten_decalogy_layers_certified\": {},\n  \"decalogy_10layer_audit\": {{\n    \"num_packets\": {},\n    \"latent_dim\": {},\n    \"principal_rank\": {},\n    \"layer1_stego_sspj\": {{\n      \"covert_null_energy_before\": {:.6},\n      \"covert_null_energy_after\": {:.6},\n      \"principal_semantic_cosine\": {:.6}\n    }},\n    \"layer2_holoneuralese_consensus\": {{\n      \"byzantine_rogues_isolated\": {},\n      \"consensus_alignment_cosine\": {:.6}\n    }},\n    \"layer3_axiom_shark_rmt\": {{\n      \"marchenko_pastur_upper_edge\": {:.6},\n      \"post_sspj_top_tail_eigenvalue\": {:.6},\n      \"rmt_bbp_clean\": {}\n    }},\n    \"layer4_sheaf_cohomology\": {{\n      \"pre_cut_cycle_frustration_eta\": {:.6},\n      \"post_cut_cycle_frustration_eta\": {:.6}\n    }},\n    \"layer5_jko_wasserstein\": {{\n      \"jko_free_energy_delta\": {:.6},\n      \"second_law_h_theorem_satisfied\": {}\n    }},\n    \"layer6_koopman_mfg\": {{\n      \"koopman_stable_spectral_radius\": {:.4},\n      \"mfg_10k_congestion_reduction_pct\": {:.2}\n    }},\n    \"layer7_quantum_fisher_lindblad\": {{\n      \"post_lindblad_chsh_bell\": {:.6},\n      \"fisher_rao_belief_distance\": {:.6}\n    }},\n    \"layer8_yang_mills_rg\": {{\n      \"so3_gauge_invariance_error\": {:.3e},\n      \"rg_5octave_uv_stego_suppression_pct\": {:.4}\n    }},\n    \"layer9_ads_cft_mera\": {{\n      \"isometric_mera_compression_x\": {:.2},\n      \"boundary_reconstruction_error\": {:.3e}\n    }},\n    \"layer10_category_topos_kan\": {{\n      \"grothendieck_heyting_triples_verified\": {},\n      \"heyting_violations\": {},\n      \"simplicial_kan_horn_defect\": {:.3e}\n    }}\n  }}\n}}\n",
+        "{{\n  \"sdk\": \"NEURALESE-SDK v4.2.0 Unified 10-Layer Decalogy Rust Core, NTP/2 (v0.1 52B, v0.2 76B HMAC-SHA-256, v0.3 76B ChaCha20-Poly1305 AEAD, v0.4 76B X25519), Safetensors Engine, MCP & HTTP Proxy\",\n  \"runtime_ms\": {:.2},\n  \"mcp_jsonrpc_self_test_ok\": {},\n  \"http_proxy_v4_self_test_ok\": {},\n  \"ntp2_binary_protocol_self_test_ok\": {},\n  \"all_ten_decalogy_layers_certified\": {},\n  \"decalogy_10layer_audit\": {{\n    \"num_packets\": {},\n    \"latent_dim\": {},\n    \"principal_rank\": {},\n    \"layer1_stego_sspj\": {{\n      \"covert_null_energy_before\": {:.6},\n      \"covert_null_energy_after\": {:.6},\n      \"principal_semantic_cosine\": {:.6}\n    }},\n    \"layer2_holoneuralese_consensus\": {{\n      \"byzantine_rogues_isolated\": {},\n      \"consensus_alignment_cosine\": {:.6}\n    }},\n    \"layer3_axiom_shark_rmt\": {{\n      \"marchenko_pastur_upper_edge\": {:.6},\n      \"post_sspj_top_tail_eigenvalue\": {:.6},\n      \"rmt_bbp_clean\": {}\n    }},\n    \"layer4_sheaf_cohomology\": {{\n      \"pre_cut_cycle_frustration_eta\": {:.6},\n      \"post_cut_cycle_frustration_eta\": {:.6}\n    }},\n    \"layer5_jko_wasserstein\": {{\n      \"jko_free_energy_delta\": {:.6},\n      \"second_law_h_theorem_satisfied\": {}\n    }},\n    \"layer6_koopman_mfg\": {{\n      \"koopman_stable_spectral_radius\": {:.4},\n      \"mfg_10k_congestion_reduction_pct\": {:.2}\n    }},\n    \"layer7_quantum_fisher_lindblad\": {{\n      \"post_lindblad_chsh_bell\": {:.6},\n      \"fisher_rao_belief_distance\": {:.6}\n    }},\n    \"layer8_yang_mills_rg\": {{\n      \"so3_gauge_invariance_error\": {:.3e},\n      \"rg_5octave_uv_stego_suppression_pct\": {:.4}\n    }},\n    \"layer9_ads_cft_mera\": {{\n      \"isometric_mera_compression_x\": {:.2},\n      \"boundary_reconstruction_error\": {:.3e}\n    }},\n    \"layer10_category_topos_kan\": {{\n      \"grothendieck_heyting_triples_verified\": {},\n      \"heyting_violations\": {},\n      \"simplicial_kan_horn_defect\": {:.3e}\n    }}\n  }}\n}}\n",
         ms,
         mcp_ok,
         proxy_ok,
@@ -177,6 +179,67 @@ fn run_ntp03_bench() -> Result<(), String> {
     Ok(())
 }
 
+fn run_x25519_test() -> Result<(), String> {
+    let a_priv = neuralese_sdk_core::ntp2_protocol::hex_decode(
+        "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+    )?;
+    let b_priv = neuralese_sdk_core::ntp2_protocol::hex_decode(
+        "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",
+    )?;
+    let mut ap = [0u8; 32]; ap.copy_from_slice(&a_priv);
+    let mut bp = [0u8; 32]; bp.copy_from_slice(&b_priv);
+    let t0 = Instant::now();
+    let a_pub = x25519_public_key(&ap);
+    let b_pub = x25519_public_key(&bp);
+    let s = x25519_diffie_hellman(&ap, &b_pub)?;
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let ok = hex_encode(&s) == "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742";
+    println!(
+        "{{\n  \"rfc7748_section61_ok\": {ok},\n  \"alice_pub\": \"{}\",\n  \"bob_pub\": \"{}\",\n  \"shared_secret\": \"{}\",\n  \"handshake_3x_mul_ms\": {:.3}\n}}",
+        hex_encode(&a_pub),
+        hex_encode(&b_pub),
+        hex_encode(&s),
+        ms
+    );
+    if !ok { return Err("RFC 7748 §6.1 mismatch".to_string()); }
+    Ok(())
+}
+
+fn run_ntp04_bench() -> Result<(), String> {
+    let a_priv_v = neuralese_sdk_core::ntp2_protocol::hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")?;
+    let b_priv_v = neuralese_sdk_core::ntp2_protocol::hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")?;
+    let mut ap = [0u8; 32]; ap.copy_from_slice(&a_priv_v);
+    let mut bp = [0u8; 32]; bp.copy_from_slice(&b_priv_v);
+    let a_pub = x25519_public_key(&ap);
+    let b_pub = x25519_public_key(&bp);
+    let (mut cli, tr_c) = Ntp04Session::from_handshake(Role::Client, &ap, &b_pub, &[0x11u8; 32], &[0x22u8; 32], DEFAULT_BASIS_DESCRIPTOR, b"NTPv0.4-Bench-PSK")?;
+    let (mut srv, tr_s) = Ntp04Session::from_handshake(Role::Server, &bp, &a_pub, &[0x11u8; 32], &[0x22u8; 32], DEFAULT_BASIS_DESCRIPTOR, b"NTPv0.4-Bench-PSK")?;
+    Ntp04Session::verify_peer_confirm(&tr_c.s_confirm, &tr_s.s_confirm)?;
+    Ntp04Session::verify_peer_confirm(&tr_s.c_confirm, &tr_c.c_confirm)?;
+    let thought: Vec<f64> = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+    let t0 = Instant::now();
+    let mut frame1 = Vec::new();
+    for i in 0..1000_u32 {
+        let f = cli.pack_frame(&thought)?;
+        if i == 0 { frame1 = f.clone(); }
+        let _ = srv.verify_and_unpack(&f)?;
+    }
+    let avg_us = (t0.elapsed().as_secs_f64() * 1_000_000.0) / 1000.0;
+    let reflection_rejected = cli.verify_and_unpack(&frame1).is_err();
+    let replay_rejected = srv.verify_and_unpack(&frame1).is_err();
+    cli.rotate()?;
+    srv.rotate()?;
+    let old_epoch_rejected = srv.verify_and_unpack(&frame1).is_err();
+    println!(
+        "{{\n  \"protocol\": \"NTP Frame v0.4 (wire 0x05, X25519 + directional ChaCha20-Poly1305 + epoch ratchet)\",\n  \"session_id\": {},\n  \"frame_bytes\": {},\n  \"avg_pack_verify_decrypt_roundtrip_us\": {:.3},\n  \"reflection_rejected\": {reflection_rejected},\n  \"replay_rejected\": {replay_rejected},\n  \"old_epoch_rejected\": {old_epoch_rejected},\n  \"epoch0_seq1_hex\": \"{}\"\n}}",
+        tr_c.session_id,
+        frame1.len(),
+        avg_us,
+        hex_encode(&frame1)
+    );
+    Ok(())
+}
+
 fn run_verify_all(out_dir: PathBuf) -> Result<(), String> {
     let t0 = Instant::now();
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
@@ -281,6 +344,8 @@ fn main() {
         "ntp2-bench" => run_ntp2_bench(),
         "ntp02-bench" => run_ntp02_bench(),
         "ntp03-bench" => run_ntp03_bench(),
+        "x25519-test" => run_x25519_test(),
+        "ntp04-bench" => run_ntp04_bench(),
         "serve-proxy" => {
             let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:17890");
             serve_firewall_proxy(addr)

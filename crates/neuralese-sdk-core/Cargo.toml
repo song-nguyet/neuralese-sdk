@@ -1,6 +1,6 @@
 [package]
 name = "neuralese-sdk-core"
-version = "4.1.0"
+version = "4.2.0"
 edition = "2021"
 license = "MIT"
 description = "Unified 10-Layer Post-Language AI Decalogy Rust SDK, Zero-Dep Safetensors BF16/F32 Runner, Native MCP Server & Local HTTP Firewall Proxy"

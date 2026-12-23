@@ -1,10 +1,10 @@
 {
-  "title": "Neuralese-SDK v4.1.0: Unified 10-Layer Post-Language AI Decalogy Rust Engine, NTP Frames v0.1-v0.3, Safetensors Executor, MCP Server & HTTP Firewall Proxy",
+  "title": "Neuralese-SDK v4.2.0: Unified 10-Layer Post-Language AI Decalogy Rust Engine, NTP Frames v0.1-v0.4 (X25519 + ChaCha20-Poly1305), Safetensors Executor, MCP Server & HTTP Firewall Proxy",
   "description": "<p>Neuralese-SDK v4.1.0: zero-dependency Rust CLI (<code>neuralese-cli</code>) and pure-Python package (<code>neuralese-sdk</code>) implementing three NTP frame versions — v0.1 (52 B, 64-bit custom keyed MAC), v0.2 (76 B, RFC 2104 HMAC-SHA-256-128 with kid, basis_id and 64-packet anti-replay) and v0.3 (76 B, RFC 8439 ChaCha20-Poly1305 AEAD payload encryption + RFC 5869 HKDF-SHA-256 subkeys + anti-replay) — plus a 10-layer Decalogy self-test, native <code>.safetensors</code> executor, SSPJ firewall proxy on 127.0.0.1:17890 and JSON-RPC 2.0 MCP server. Claims C12 and C22. Both implementations are author-written; default keys are public test keys; v0.3 is pre-shared-key only with no forward secrecy. External independent reproductions: 0 as of 2026-12-17.</p>",
   "upload_type": "software",
   "license": "MIT",
-  "version": "4.1.0",
-  "publication_date": "2026-12-20",
+  "version": "4.2.0",
+  "publication_date": "2026-12-23",
   "creators": [
     {
       "name": "Song Nguyệt",
