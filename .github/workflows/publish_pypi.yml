@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Git ref or tag to publish (e.g. v4.1.0)"
+        description: "Git ref or tag to publish (e.g. v4.2.0)"
         required: true
-        default: "v4.1.0"
+        default: "v4.2.0"
         type: string
 
 permissions:

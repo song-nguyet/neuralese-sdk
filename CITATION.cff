@@ -1,13 +1,14 @@
 cff-version: 1.2.0
-title: "Neuralese-SDK v4.1.0: Unified 10-Layer Post-Language AI Decalogy Rust Engine, NTP Frames v0.1-v0.3, Safetensors Runner, MCP Server & HTTP Firewall Proxy"
+title: "Neuralese-SDK v4.2.0: Unified 10-Layer Post-Language AI Decalogy Rust Engine, NTP Frames v0.1-v0.4 (X25519 + ChaCha20-Poly1305), Safetensors Runner, MCP Server & HTTP Firewall Proxy"
 message: "If you use Neuralese-SDK in your research or multi-agent infrastructure, please cite it below."
 type: software
 authors:
   - name: "Song Nguyệt"
     website: "https://song-nguyet.github.io/"
-version: "4.1.0"
-date-released: "2026-12-20"
+version: "4.2.0"
+date-released: "2026-12-23"
 license: "MIT"
 repository-code: "https://github.com/song-nguyet/neuralese-sdk"
 url: "https://song-nguyet.github.io/neuralese-sdk/"
+# Zenodo DOI archives record version 4.1.0; no v4.2.0 archive yet.
 doi: "10.5281/zenodo.25434157"

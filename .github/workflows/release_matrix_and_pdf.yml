@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to attach assets to (e.g. v4.1.0)"
+        description: "Existing release tag to attach assets to (e.g. v4.2.0)"
         required: true
-        default: "v4.1.0"
+        default: "v4.2.0"
         type: string
 
 permissions:
