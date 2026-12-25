@@ -144,10 +144,29 @@ def test_live_http_rust_python_handshake(cli: str) -> dict:
         Ntp04Session.verify_peer_confirm(tr.s_confirm, s_confirm)
         assert tr.session_id == hs["session_id"]
         assert tr.transcript_hash.hex() == hs["transcript_hash_hex"]
+        assert hs.get("confirmed") is False and hs.get("c_confirm_required") is True
 
-        # C2S Python -> Rust
+        # SSPJ-06: Before c_confirm, data/rotate endpoints and missing/wrong c_confirm MUST fail closed with 403
         thought = [math.sin(0.31 * i) for i in range(64)]
         f_c2s = cli_sess.pack_frame(thought)
+        st_pre_v, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_c2s.hex()}, headers=auth_headers)
+        assert st_pre_v == 403
+        st_pre_p, _ = post_json(f"{base}/v2/ntp04-pack", {"thought": thought}, headers=auth_headers)
+        assert st_pre_p == 403
+        st_pre_r, _ = post_json(f"{base}/v2/ntp04-rotate", {}, headers=auth_headers)
+        assert st_pre_r == 403
+        st_c_miss, _ = post_json(f"{base}/v2/ntp04-confirm", {}, headers=auth_headers)
+        assert st_c_miss == 403
+        bad_confirm = bytearray(tr.c_confirm)
+        bad_confirm[0] ^= 0x01
+        st_c_bad, _ = post_json(f"{base}/v2/ntp04-confirm", {"c_confirm_hex": bytes(bad_confirm).hex()}, headers=auth_headers)
+        assert st_c_bad == 403
+
+        # Valid mutual c_confirm activates the session
+        st_c_ok, j_c_ok = post_json(f"{base}/v2/ntp04-confirm", {"c_confirm_hex": tr.c_confirm.hex()}, headers=auth_headers)
+        assert st_c_ok == 200 and j_c_ok["confirmed"] is True and j_c_ok["status"] == "active"
+
+        # C2S Python -> Rust
         st_v, j_v = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_c2s.hex()}, headers=auth_headers)
         assert st_v == 200 and j_v["ntp04_verified"] is True and j_v["epoch"] == 0 and j_v["seq"] == 1
 
@@ -185,6 +204,7 @@ def test_live_http_rust_python_handshake(cli: str) -> dict:
             "live_http_handshake_ok": True,
             "low_order_pubkey_rejected": True,
             "psk_confirm_verified": True,
+            "c_confirm_enforced_403": True,
             "c2s_and_s2c_ok": True,
             "replay_rejected": True,
             "reflection_rejected": True,

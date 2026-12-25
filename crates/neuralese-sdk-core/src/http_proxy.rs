@@ -1,8 +1,9 @@
 //! Zero-Dependency Native Rust Local HTTP/1.1 SSPJ Firewall Proxy v1 & `NTP/2` LAN Gateway (`127.0.0.1:17890`).
 //!
 //! Endpoints:
-//!   - `GET /health` -> Unauthenticated minimal readiness status JSON
-//!   - `GET /v1/audit-log` -> Live ring-buffer telemetry & counters (bearer auth required)
+//!   - `GET /health` -> Unauthenticated minimal readiness status JSON (includes `halted`)
+//!   - `GET /v1/audit-log` -> Live bounded redacted ring-buffer telemetry (`?format=jsonl|json&since=<seq>`, `X-Audit-Cursor`, bearer auth required)
+//!   - `POST /v1/control/halt` -> Irreversible fail-closed kill-switch (`503 proxy_halted`, bearer auth required, no rearm endpoint)
 //!   - `POST /api/embed` & `POST /api/embeddings` -> Ollama-compatible drop-in SSPJ Firewall Proxy
 //!   - `POST /v1/audit-sanitize` -> Sanitizes float arrays via SSPJ + RMT/Lindblad
 //!   - `POST /v1/mera-compress` -> Exact 16x Isometric Givens+Haar AdS3/CFT2 MERA bulk compression
@@ -12,26 +13,29 @@
 //!   - `POST /v2/ntp2-relay` -> No-Cloud LAN Relay: packs/verifies 52-byte `NTP/2` frame with wire-vs-text telemetry
 //!   - `POST /v2/ntp02-pack` & `POST /v2/ntp02-verify-unpack` -> `NTP v0.2` (requires `NEURALESE_DEV_REF_KEYS=1`)
 //!   - `POST /v2/ntp03-pack` & `POST /v2/ntp03-verify-unpack` -> `NTP v0.3` (requires `NEURALESE_DEV_REF_KEYS=1`)
-//!   - `POST /v2/ntp04-handshake`, `/v2/ntp04-pack`, `/v2/ntp04-verify-unpack`, `/v2/ntp04-rotate` -> Keyed `NTP v0.4` sessions
+//!   - `POST /v2/ntp04-handshake`, `/v2/ntp04-confirm`, `/v2/ntp04-pack`, `/v2/ntp04-verify-unpack`, `/v2/ntp04-rotate` -> Keyed `NTP v0.4` sessions with mandatory `c_confirm`
 //!
 //! Security defaults (fail-closed):
 //!   - `SSPJ-02`: No wildcard CORS. Echoes only exact origins from `NEURALESE_ALLOWED_ORIGINS` (default: none).
 //!   - `SSPJ-03`: Constant-time bearer auth via `NEURALESE_PROXY_TOKEN` on all routes except `GET /health`.
 //!     Fails closed (`503`) if unset outside explicit `NEURALESE_DEV_MODE=1`.
-//!   - `SSPJ-04`: Bounded keyed `HashMap<String, Ntp04Session>` (max 64 sessions); refuses overwrite (`409`).
+//!   - `SSPJ-04`: Bounded keyed `HashMap<String, ManagedNtp04Session>` (max 64 sessions); refuses overwrite (`409`).
 //!   - `SSPJ-05`: Public reference keys disabled unless `NEURALESE_DEV_REF_KEYS=1`.
+//!   - `SSPJ-06`: Server enforces constant-time `c_confirm` verification via `POST /v2/ntp04-confirm` before activating `NTP v0.4` sessions (`403` on missing/wrong/unconfirmed).
 //!   - `SSPJ-07`: Rejects `..`/`%2e%2e`/backslash paths and blocks unmatched routes (`404`; no wildcard Ollama forwarding).
 //!   - `SSPJ-08`: Rejects `Transfer-Encoding`, bad/conflicting `Content-Length`, and bodies > 1 MiB (`413`).
+//!   - `GAP-09`: Auth-protected `POST /v1/control/halt` (no rearm) + redacted `GET /v1/audit-log?format=jsonl` (`proto-agi-trace/1.0`, capped 500 entries, `?since=` cursor + `X-Audit-Cursor`).
 //!   - `NTP-04`: Refuses unauthenticated `auth_mode=0x00` handshakes unless `NEURALESE_DEV_MODE=1`.
 //!   - `NTP-05`: Persists replay/counter state atomically (`0o600` + `fsync` + `rename`) when `NEURALESE_COUNTER_STATE_PATH` is set.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::decalogy_ext::mera_isometric_compress_16x;
 use crate::heptalogy_pipeline::sspj_sanitize_vector;
@@ -42,11 +46,16 @@ use crate::ntp_v02::{
 };
 use crate::ntp_v03::{ntp03_pack_frame, ntp03_verify_and_unpack, DEFAULT_NTP03_IKM32, DEFAULT_NTP03_KEY_ID};
 use crate::ntp_v04::{atomic_write_private_file, is_dev_mode_env, Ntp04Session};
+use crate::x25519::zeroize_bytes;
 
 const DEFAULT_NTP2_KEY: u64 = 0x2026_1216_CAFE_BEEF;
 pub const MAX_NTP04_SESSIONS: usize = 64;
+pub const MAX_AUDIT_EVENTS: usize = 500;
+const MAX_AUDIT_DETAIL_BYTES: usize = 200;
+const MAX_HALT_REASON_BYTES: usize = 200;
 const MAX_HTTP_HEADER_BYTES: usize = 16_384;
 const MAX_HTTP_BODY_BYTES: usize = 1_048_576;
+const TRACE_SCHEMA_VERSION: &str = "proto-agi-trace/1.0";
 
 /// Runtime security policy for the SSPJ Firewall Proxy.
 #[derive(Debug, Clone)]
@@ -206,10 +215,37 @@ impl ReplayState {
 struct AuditEvent {
     seq: u64,
     ts_unix_ms: u128,
+    ts_iso: String,
+    component: &'static str,
+    tier: Option<&'static str>,
+    latency_ms: f64,
+    firewall_decision: &'static str,
+    kill_switch_active: bool,
+    route_reason: String,
+    status: &'static str,
+    http_status: u16,
     endpoint: String,
     verdict: String,
     wire_bytes: usize,
     detail: String,
+}
+
+#[derive(Debug, Clone)]
+struct HaltInfo {
+    halted_at: String,
+    reason: String,
+}
+
+struct ManagedNtp04Session {
+    session: Ntp04Session,
+    confirmed: bool,
+    expected_c_confirm: [u8; 32],
+}
+
+impl Drop for ManagedNtp04Session {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.expected_c_confirm);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -221,12 +257,14 @@ struct FirewallAuditState {
     sspj_vectors_sanitized: u64,
     ollama_requests_intercepted: u64,
     wire_bytes_saved: u64,
-    events: Vec<AuditEvent>,
+    events: VecDeque<AuditEvent>,
 }
 
-/// Isolated mutable runtime state for a proxy instance (sessions, replay windows, audit log).
+/// Isolated mutable runtime state for a proxy instance (sessions, replay windows, audit log, halt flag).
 pub struct ProxyState {
-    ntp04_sessions: Mutex<HashMap<String, Ntp04Session>>,
+    halted: AtomicBool,
+    halt_info: Mutex<Option<HaltInfo>>,
+    ntp04_sessions: Mutex<HashMap<String, ManagedNtp04Session>>,
     replay: Mutex<ReplayState>,
     audit: Mutex<FirewallAuditState>,
     counter_state_path: Option<PathBuf>,
@@ -241,6 +279,8 @@ impl Default for ProxyState {
 impl ProxyState {
     pub fn new(counter_state_path: Option<PathBuf>) -> Self {
         Self {
+            halted: AtomicBool::new(false),
+            halt_info: Mutex::new(None),
             ntp04_sessions: Mutex::new(HashMap::new()),
             replay: Mutex::new(ReplayState::default()),
             audit: Mutex::new(FirewallAuditState::default()),
@@ -255,6 +295,8 @@ impl ProxyState {
             _ => ReplayState::default(),
         };
         Ok(Self {
+            halted: AtomicBool::new(false),
+            halt_info: Mutex::new(None),
             ntp04_sessions: Mutex::new(HashMap::new()),
             replay: Mutex::new(replay),
             audit: Mutex::new(FirewallAuditState::default()),
@@ -262,7 +304,46 @@ impl ProxyState {
         })
     }
 
-    /// Inserts an `Ntp04Session` under `session_key`, restoring matching persisted counters if configured.
+    /// Returns `true` once `POST /v1/control/halt` has irreversibly halted this proxy instance.
+    pub fn is_halted(&self) -> bool {
+        self.halted.load(Ordering::Acquire)
+    }
+
+    /// Atomically sets the irreversible halt flag, preserving the first halt timestamp and reason.
+    /// Returns `(HaltInfo, newly_halted)`.
+    fn trigger_halt(&self, reason: String) -> (HaltInfo, bool) {
+        let now_ms = now_unix_ms();
+        let fallback_at = format_iso8601_utc(now_ms);
+        match self.halt_info.lock() {
+            Ok(mut guard) => {
+                if let Some(existing) = guard.as_ref() {
+                    self.halted.store(true, Ordering::SeqCst);
+                    (existing.clone(), false)
+                } else {
+                    let info = HaltInfo {
+                        halted_at: fallback_at,
+                        reason,
+                    };
+                    *guard = Some(info.clone());
+                    self.halted.store(true, Ordering::SeqCst);
+                    (info, true)
+                }
+            }
+            Err(_) => {
+                // Fail closed even if the metadata mutex is poisoned.
+                let newly = !self.halted.swap(true, Ordering::SeqCst);
+                (
+                    HaltInfo {
+                        halted_at: fallback_at,
+                        reason,
+                    },
+                    newly,
+                )
+            }
+        }
+    }
+
+    /// Inserts an already-established `Ntp04Session` under `session_key`, restoring matching persisted counters if configured.
     pub fn restore_ntp04_session(
         &self,
         session_key: &str,
@@ -285,26 +366,55 @@ impl ProxyState {
                 sess.save_counter_state(&sp)?;
             }
         }
-        sessions.insert(key, sess);
+        sessions.insert(
+            key,
+            ManagedNtp04Session {
+                session: sess,
+                confirmed: true,
+                expected_c_confirm: [0u8; 32],
+            },
+        );
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_audit(
         &self,
+        config: &ProxyConfig,
         endpoint: &str,
         verdict: &str,
         wire_bytes: usize,
         saved_bytes: u64,
+        http_status: u16,
+        latency_ms: f64,
         detail: String,
         kind: &str,
     ) {
+        let (path_only, _) = split_path_query(endpoint);
+        let safe_endpoint = redact_and_truncate(path_only, config, 128);
+        let safe_detail = redact_and_truncate(&detail, config, MAX_AUDIT_DETAIL_BYTES);
+        let safe_reason = redact_and_truncate(&verdict.to_ascii_lowercase(), config, 64);
+        let safe_latency = if latency_ms.is_finite() && latency_ms >= 0.0 {
+            (latency_ms * 1000.0).round() / 1000.0
+        } else {
+            0.0
+        };
+        let (component, tier, firewall_decision, status, kill_switch_active) = match kind {
+            "pack" | "verify_ok" => ("sspj_proxy", Some("local"), "allow", "ok", self.is_halted()),
+            "sspj" | "ollama" => ("sspj_proxy", Some("local"), "sanitize", "ok", self.is_halted()),
+            "verify_err" => ("sspj_proxy", None, "block", "blocked", self.is_halted()),
+            "halt" => ("kill_switch", None, "block", "ok", true),
+            "halted_reject" => ("sspj_proxy", None, "block", "blocked", true),
+            _ => ("sspj_proxy", Some("local"), "not_applicable", "ok", self.is_halted()),
+        };
+
         if let Ok(mut st) = self.audit.lock() {
             st.total_requests += 1;
             st.wire_bytes_saved += saved_bytes;
             match kind {
                 "pack" => st.ntp2_packed += 1,
                 "verify_ok" => st.ntp2_verified += 1,
-                "verify_err" => st.ntp2_rejected += 1,
+                "verify_err" | "halted_reject" => st.ntp2_rejected += 1,
                 "sspj" => st.sspj_vectors_sanitized += 1,
                 "ollama" => {
                     st.ollama_requests_intercepted += 1;
@@ -313,17 +423,26 @@ impl ProxyState {
                 _ => {}
             }
             let seq = st.total_requests;
-            st.events.push(AuditEvent {
+            let ts_unix_ms = now_unix_ms();
+            st.events.push_back(AuditEvent {
                 seq,
-                ts_unix_ms: now_unix_ms(),
-                endpoint: endpoint.to_string(),
+                ts_unix_ms,
+                ts_iso: format_iso8601_utc(ts_unix_ms),
+                component,
+                tier,
+                latency_ms: safe_latency,
+                firewall_decision,
+                kill_switch_active,
+                route_reason: safe_reason,
+                status,
+                http_status,
+                endpoint: safe_endpoint,
                 verdict: verdict.to_string(),
                 wire_bytes,
-                detail,
+                detail: safe_detail,
             });
-            if st.events.len() > 32 {
-                let drain = st.events.len() - 32;
-                st.events.drain(0..drain);
+            while st.events.len() > MAX_AUDIT_EVENTS {
+                st.events.pop_front();
             }
         }
     }
@@ -365,6 +484,397 @@ fn now_unix_ms() -> u128 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0)
+}
+
+fn elapsed_ms(started_at: Instant) -> f64 {
+    let ms = started_at.elapsed().as_secs_f64() * 1000.0;
+    if ms.is_finite() && ms >= 0.0 {
+        (ms * 1000.0).round() / 1000.0
+    } else {
+        0.0
+    }
+}
+
+fn format_iso8601_utc(ts_unix_ms: u128) -> String {
+    let total_secs = (ts_unix_ms / 1000) as i64;
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let min = (secs_of_day % 3600) / 60;
+    let sec = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}+00:00")
+}
+
+fn split_path_query(path: &str) -> (&str, Option<&str>) {
+    let no_frag = path.split('#').next().unwrap_or(path);
+    match no_frag.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (no_frag, None),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuditFormat {
+    Json,
+    Jsonl,
+}
+
+fn parse_audit_log_query(query: Option<&str>) -> Result<(AuditFormat, Option<u64>), &'static str> {
+    let mut format = AuditFormat::Json;
+    let mut format_seen = false;
+    let mut since: Option<u64> = None;
+    let Some(raw_q) = query else {
+        return Ok((format, since));
+    };
+    for part in raw_q.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (k, v) = part.split_once('=').unwrap_or((part, ""));
+        match k {
+            "format" => {
+                if format_seen {
+                    return Err("duplicate format query parameter");
+                }
+                format_seen = true;
+                format = match v {
+                    "jsonl" => AuditFormat::Jsonl,
+                    "json" => AuditFormat::Json,
+                    _ => return Err("unsupported format; expected json or jsonl"),
+                };
+            }
+            "since" => {
+                if since.is_some() {
+                    return Err("duplicate since query parameter");
+                }
+                if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err("invalid since cursor; expected non-negative integer");
+                }
+                let parsed = v
+                    .parse::<u64>()
+                    .map_err(|_| "invalid since cursor; integer overflow")?;
+                since = Some(parsed);
+            }
+            _ => {}
+        }
+    }
+    Ok((format, since))
+}
+
+fn truncate_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+fn replace_ascii_case_insensitive(input: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() || needle.len() > input.len() || !needle.is_ascii() {
+        return input.to_string();
+    }
+    let ib = input.as_bytes();
+    let nb = needle.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < ib.len() {
+        if i + nb.len() <= ib.len()
+            && ib[i..i + nb.len()].eq_ignore_ascii_case(nb)
+            && input.is_char_boundary(i)
+            && input.is_char_boundary(i + nb.len())
+        {
+            out.push_str(replacement);
+            i += nb.len();
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn is_value_terminator(b: u8) -> bool {
+    b.is_ascii_whitespace() || matches!(b, b',' | b';' | b'"' | b'\'' | b'}' | b']' | b')' | b'&')
+}
+
+fn is_word_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn redact_scheme_value(input: &str, scheme: &str, display_scheme: &str) -> String {
+    let bytes = input.as_bytes();
+    let sb = scheme.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_ok = i == 0 || !is_word_char(bytes[i - 1]);
+        if prev_ok
+            && i + sb.len() + 1 <= bytes.len()
+            && bytes[i..i + sb.len()].eq_ignore_ascii_case(sb)
+            && bytes[i + sb.len()].is_ascii_whitespace()
+            && input.is_char_boundary(i)
+        {
+            out.push_str(display_scheme);
+            let mut j = i + sb.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                out.push(bytes[j] as char);
+                j += 1;
+            }
+            while j < bytes.len() && !is_value_terminator(bytes[j]) {
+                j += 1;
+            }
+            out.push_str("[REDACTED]");
+            i = j;
+        } else {
+            let ch = input[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn redact_prefixed_secrets(input: &str) -> String {
+    const PREFIXES: &[&str] = &[
+        "sk-",
+        "AIza",
+        "CANARY_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "AKIA",
+        "ASIA",
+    ];
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let prev_ok = i == 0 || !is_word_char(bytes[i - 1]);
+        let matched = if prev_ok && input.is_char_boundary(i) {
+            PREFIXES.iter().find(|p| input[i..].starts_with(**p)).copied()
+        } else {
+            None
+        };
+        if let Some(prefix) = matched {
+            let mut j = i + prefix.len();
+            while j < bytes.len() && !is_value_terminator(bytes[j]) {
+                j += 1;
+            }
+            if j > i + prefix.len() {
+                out.push_str("[REDACTED]");
+                i = j;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn is_sensitive_key_name(key: &str) -> bool {
+    let lower = key.trim_matches(|c: char| c.is_ascii_whitespace() || c == '"' || c == '\'').to_ascii_lowercase();
+    const SENSITIVE: &[&str] = &[
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "api-key",
+        "authorization",
+        "cookie",
+        "psk",
+        "priv_key",
+        "private_key",
+        "c_priv",
+        "s_priv",
+        "aead_key",
+        "commit_key",
+        "dh_shared",
+        "credential",
+        "x-api-key",
+        "x-auth-token",
+    ];
+    SENSITIVE.iter().any(|pat| lower.contains(pat))
+}
+
+fn redact_sensitive_kv(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' || bytes[i] == b':' {
+            // Walk back in `out` to inspect the preceding key token.
+            let key_end = out.len();
+            let mut key_start = key_end;
+            let ob = out.as_bytes();
+            while key_start > 0 && matches!(ob[key_start - 1], b' ' | b'\t' | b'"' | b'\'') {
+                key_start -= 1;
+            }
+            let word_end = key_start;
+            while key_start > 0 && (is_word_char(ob[key_start - 1]) || ob[key_start - 1] == b'-') {
+                key_start -= 1;
+            }
+            let key = &out[key_start..word_end];
+            if !key.is_empty() && is_sensitive_key_name(key) {
+                out.push(bytes[i] as char);
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    out.push(bytes[j] as char);
+                    j += 1;
+                }
+                let quoted = if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                    let q = bytes[j];
+                    out.push(q as char);
+                    j += 1;
+                    Some(q)
+                } else {
+                    None
+                };
+                if let Some(q) = quoted {
+                    while j < bytes.len() && bytes[j] != q {
+                        j += 1;
+                    }
+                    out.push_str("[REDACTED]");
+                    if j < bytes.len() && bytes[j] == q {
+                        out.push(q as char);
+                        j += 1;
+                    }
+                } else {
+                    while j < bytes.len() && !is_value_terminator(bytes[j]) {
+                        j += 1;
+                    }
+                    out.push_str("[REDACTED]");
+                }
+                i = j;
+                continue;
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_audit_text(input: &str, config: &ProxyConfig) -> String {
+    let mut s = input.to_string();
+    if let Some(tok) = config.proxy_token.as_deref() {
+        if !tok.is_empty() {
+            s = s.replace(tok, "[REDACTED]");
+        }
+    }
+    if let Some(psk_hex) = config.psk_hex.as_deref() {
+        if !psk_hex.is_empty() {
+            s = replace_ascii_case_insensitive(&s, psk_hex, "[REDACTED]");
+            if let Ok(raw) = hex_decode(psk_hex) {
+                if raw.len() >= 6 && raw.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+                    if let Ok(raw_str) = std::str::from_utf8(&raw) {
+                        s = s.replace(raw_str, "[REDACTED]");
+                    }
+                }
+            }
+        }
+    }
+    s = redact_scheme_value(&s, "bearer", "Bearer");
+    s = redact_scheme_value(&s, "basic", "Basic");
+    s = redact_prefixed_secrets(&s);
+    s = redact_sensitive_kv(&s);
+    s
+}
+
+fn redact_and_truncate(input: &str, config: &ProxyConfig, max_bytes: usize) -> String {
+    truncate_utf8(&redact_audit_text(input, config), max_bytes)
+}
+
+fn format_trace_jsonl_line(e: &AuditEvent) -> String {
+    let tier_json = match e.tier {
+        Some(t) => format!("\"{t}\""),
+        None => "null".to_string(),
+    };
+    let trace_id = format!("tr_{:016x}{:016x}", e.ts_unix_ms as u64, e.seq);
+    format!(
+        "{{\"approval_status\":\"not_required\",\"budget_remaining_usd\":0.0,\"component\":\"{}\",\"cost_usd\":0.0,\"firewall_decision\":\"{}\",\"kill_switch_active\":{},\"latency_ms\":{:.3},\"metadata\":{{\"detail\":\"{}\",\"endpoint\":\"{}\",\"http_status\":{},\"seq\":{},\"ts_unix_ms\":{},\"verdict\":\"{}\",\"wire_bytes\":{}}},\"model_id\":null,\"route_reason\":\"{}\",\"schema_version\":\"{TRACE_SCHEMA_VERSION}\",\"sensitive\":false,\"status\":\"{}\",\"tier\":{tier_json},\"tokens_in\":0,\"tokens_out\":0,\"trace_id\":\"{trace_id}\",\"ts\":\"{}\"}}",
+        e.component,
+        e.firewall_decision,
+        e.kill_switch_active,
+        e.latency_ms,
+        json_escape(&e.detail),
+        json_escape(&e.endpoint),
+        e.http_status,
+        e.seq,
+        e.ts_unix_ms,
+        json_escape(&e.verdict),
+        e.wire_bytes,
+        json_escape(&e.route_reason),
+        e.status,
+        e.ts_iso,
+    )
+}
+
+fn format_legacy_audit_event_json(e: &AuditEvent) -> String {
+    let trace_id = format!("tr_{:016x}{:016x}", e.ts_unix_ms as u64, e.seq);
+    format!(
+        "{{\"seq\":{},\"ts_unix_ms\":{},\"ts\":\"{}\",\"trace_id\":\"{trace_id}\",\"schema_version\":\"{TRACE_SCHEMA_VERSION}\",\"component\":\"{}\",\"endpoint\":\"{}\",\"verdict\":\"{}\",\"firewall_decision\":\"{}\",\"kill_switch_active\":{},\"status\":\"{}\",\"http_status\":{},\"latency_ms\":{:.3},\"wire_bytes\":{},\"detail\":\"{}\"}}",
+        e.seq,
+        e.ts_unix_ms,
+        e.ts_iso,
+        e.component,
+        json_escape(&e.endpoint),
+        json_escape(&e.verdict),
+        e.firewall_decision,
+        e.kill_switch_active,
+        e.status,
+        e.http_status,
+        e.latency_ms,
+        e.wire_bytes,
+        json_escape(&e.detail),
+    )
+}
+
+fn is_operational_route(method: &str, route_path: &str) -> bool {
+    method == "POST"
+        && matches!(
+            route_path,
+            "/v2/ntp02-pack"
+                | "/v2/ntp02-verify-unpack"
+                | "/v2/ntp03-pack"
+                | "/v2/ntp03-verify-unpack"
+                | "/v2/ntp04-handshake"
+                | "/v2/ntp04-confirm"
+                | "/v2/ntp04-pack"
+                | "/v2/ntp04-verify-unpack"
+                | "/v2/ntp04-rotate"
+                | "/v2/ntp2-pack"
+                | "/v2/ntp2-verify-unpack"
+                | "/v2/ntp2-relay"
+                | "/api/embed"
+                | "/api/embeddings"
+                | "/v1/audit-sanitize"
+                | "/v1/mera-compress"
+                | "/v1/bridge-relay"
+        )
 }
 
 #[inline(never)]
@@ -462,6 +972,27 @@ fn validate_content_length_and_encoding(headers: &[(&str, &str)], body_len: usiz
     Ok(content_len)
 }
 
+fn http_response_ext(
+    status: &str,
+    content_type: &str,
+    header_tag: &str,
+    body: &str,
+    allowed_origin: Option<&str>,
+    extra_headers: &str,
+) -> String {
+    let cors_headers = match allowed_origin {
+        Some(orig) if orig != "*" && !orig.contains(['\r', '\n']) => format!(
+            "Access-Control-Allow-Origin: {orig}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Neuralese-Session-Id\r\nAccess-Control-Expose-Headers: X-Audit-Cursor\r\n"
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nVary: Origin\r\n{cors_headers}{extra_headers}X-Neuralese-Firewall: {header_tag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    )
+}
+
 fn http_json_response_ext(
     status: &str,
     header_tag: &str,
@@ -469,17 +1000,7 @@ fn http_json_response_ext(
     allowed_origin: Option<&str>,
     extra_headers: &str,
 ) -> String {
-    let cors_headers = match allowed_origin {
-        Some(orig) if orig != "*" && !orig.contains(['\r', '\n']) => format!(
-            "Access-Control-Allow-Origin: {orig}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization, X-Neuralese-Session-Id\r\n"
-        ),
-        _ => String::new(),
-    };
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nVary: Origin\r\n{cors_headers}{extra_headers}X-Neuralese-Firewall: {header_tag}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        json.len(),
-        json
-    )
+    http_response_ext(status, "application/json", header_tag, json, allowed_origin, extra_headers)
 }
 
 fn json_escape(s: &str) -> String {
@@ -672,6 +1193,7 @@ pub fn handle_http_request(raw_req: &str) -> String {
 
 /// Handles a single raw HTTP/1.1 request using an explicit `ProxyConfig` and isolated `ProxyState`.
 pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state: &ProxyState) -> String {
+    let started_at = Instant::now();
     let (header_block, body) = match raw_req.split_once("\r\n\r\n") {
         Some((h, b)) => (h, b),
         None => (raw_req, ""),
@@ -712,6 +1234,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             "",
         );
     }
+    let (route_path, query) = split_path_query(path);
 
     let origin_hdr = match single_header(&headers, "origin") {
         Ok(o) => o,
@@ -728,21 +1251,26 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         };
     }
 
-    // Minimal unauthenticated readiness probe (no ACAO unless allowlisted).
-    if method == "GET" && (path == "/health" || path == "/") {
-        let json = "{\"status\":\"ok\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4\"}";
-        return http_json_response_ext("200 OK", "Active-NTP2-v4.2.0", json, allowed_origin, "");
+    // Minimal unauthenticated readiness probe (no ACAO unless allowlisted; reports `halted` cleanly).
+    if method == "GET" && (route_path == "/health" || route_path == "/") {
+        let halted = state.is_halted();
+        let status_label = if halted { "halted" } else { "ok" };
+        let json = format!(
+            "{{\"status\":\"{status_label}\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4\",\"halted\":{halted}}}"
+        );
+        return http_json_response_ext("200 OK", "Active-NTP2-v4.2.0", &json, allowed_origin, "");
     }
 
     // Reject untrusted cross-origin requests on all non-health endpoints (SSPJ-02).
     if origin_hdr.is_some() && allowed_origin.is_none() {
-        state.record_audit(path, "CORS_REJECTED", 0, 0, "untrusted Origin header".to_string(), "verify_err");
+        state.record_audit(config, route_path, "CORS_REJECTED", 0, 0, 403, elapsed_ms(started_at), "untrusted Origin header".to_string(), "verify_err");
         return http_json_response_ext("403 Forbidden", "CORS-Rejected", "{\"error\":\"origin not allowed\"}", None, "");
     }
 
     // Enforce fail-closed constant-time bearer auth on all remaining endpoints (SSPJ-03).
     if let Err((status, extra, msg)) = check_bearer_auth(&headers, config) {
-        state.record_audit(path, "AUTH_REJECTED", 0, 0, msg.to_string(), "verify_err");
+        let code = if status.starts_with("503") { 503 } else { 401 };
+        state.record_audit(config, route_path, "AUTH_REJECTED", 0, 0, code, elapsed_ms(started_at), msg.to_string(), "verify_err");
         return http_json_response_ext(
             status,
             "Auth-Rejected",
@@ -752,39 +1280,132 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         );
     }
 
-    if method == "GET" && path == "/v1/audit-log" {
-        let json = if let Ok(st) = state.audit.lock() {
-            let evs: Vec<String> = st
-                .events
-                .iter()
-                .map(|e| {
-                    format!(
-                        "{{\"seq\":{},\"ts_unix_ms\":{},\"endpoint\":\"{}\",\"verdict\":\"{}\",\"wire_bytes\":{},\"detail\":\"{}\"}}",
-                        e.seq,
-                        e.ts_unix_ms,
-                        json_escape(&e.endpoint),
-                        json_escape(&e.verdict),
-                        e.wire_bytes,
-                        json_escape(&e.detail)
-                    )
-                })
-                .collect();
-            format!(
-                "{{\"firewall\":\"SSPJ-Proxy-v1\",\"total_requests\":{},\"ntp2_packed\":{},\"ntp2_verified\":{},\"ntp2_rejected\":{},\"sspj_vectors_sanitized\":{},\"ollama_requests_intercepted\":{},\"wire_bytes_saved\":{},\"recent_events\":[{}]}}",
-                st.total_requests,
-                st.ntp2_packed,
-                st.ntp2_verified,
-                st.ntp2_rejected,
-                st.sspj_vectors_sanitized,
-                st.ollama_requests_intercepted,
-                st.wire_bytes_saved,
-                evs.join(",")
-            )
-        } else {
-            "{\"error\":\"audit_lock_poisoned\"}".to_string()
-        };
-        return http_json_response_ext("200 OK", "Audit-Log-v1", &json, allowed_origin, "");
+    // GAP-09: Irreversible kill-switch halt endpoint (auth-protected, no auto-rearm endpoint).
+    if method == "POST" && route_path == "/v1/control/halt" {
+        let raw_reason = extract_string_field(body, "reason")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "operator_halt".to_string());
+        let safe_reason = redact_and_truncate(&raw_reason, config, MAX_HALT_REASON_BYTES);
+        let (info, newly_halted) = state.trigger_halt(safe_reason);
+        if newly_halted {
+            state.record_audit(
+                config,
+                "/v1/control/halt",
+                "PROXY_HALTED",
+                0,
+                0,
+                200,
+                elapsed_ms(started_at),
+                format!("reason={}", info.reason),
+                "halt",
+            );
+        }
+        let json = format!(
+            "{{\"ok\":true,\"halted\":true,\"halted_at\":\"{}\",\"reason\":\"{}\"}}",
+            json_escape(&info.halted_at),
+            json_escape(&info.reason)
+        );
+        return http_json_response_ext("200 OK", "Proxy-Halted", &json, allowed_origin, "");
     }
+
+    // GAP-09: Bounded redacted audit log (supports `?format=jsonl|json&since=<seq>` and `X-Audit-Cursor`).
+    if method == "GET" && route_path == "/v1/audit-log" {
+        let (format, since) = match parse_audit_log_query(query) {
+            Ok(parsed) => parsed,
+            Err(msg) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Audit-Bad-Query",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(msg)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let halted = state.is_halted();
+        let Ok(st) = state.audit.lock() else {
+            return http_json_response_ext(
+                "500 Internal Server Error",
+                "Audit-Lock-Poisoned",
+                "{\"error\":\"audit_lock_poisoned\"}",
+                allowed_origin,
+                "",
+            );
+        };
+        let filtered: Vec<&AuditEvent> = st
+            .events
+            .iter()
+            .filter(|e| since.map(|cur| e.seq > cur).unwrap_or(true))
+            .collect();
+        let cursor = filtered
+            .last()
+            .map(|e| e.seq)
+            .unwrap_or_else(|| since.unwrap_or(st.total_requests).min(st.total_requests));
+        let cursor_hdr = format!("X-Audit-Cursor: {cursor}\r\n");
+        return match format {
+            AuditFormat::Jsonl => {
+                let mut ndjson = filtered
+                    .iter()
+                    .map(|e| format_trace_jsonl_line(e))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if !ndjson.is_empty() {
+                    ndjson.push('\n');
+                }
+                http_response_ext(
+                    "200 OK",
+                    "application/x-ndjson",
+                    "Audit-Log-JSONL-v1",
+                    &ndjson,
+                    allowed_origin,
+                    &cursor_hdr,
+                )
+            }
+            AuditFormat::Json => {
+                let evs: Vec<String> = filtered
+                    .iter()
+                    .map(|e| format_legacy_audit_event_json(e))
+                    .collect();
+                let json = format!(
+                    "{{\"firewall\":\"SSPJ-Proxy-v1\",\"halted\":{halted},\"cursor\":{cursor},\"total_requests\":{},\"ntp2_packed\":{},\"ntp2_verified\":{},\"ntp2_rejected\":{},\"sspj_vectors_sanitized\":{},\"ollama_requests_intercepted\":{},\"wire_bytes_saved\":{},\"recent_events\":[{}]}}",
+                    st.total_requests,
+                    st.ntp2_packed,
+                    st.ntp2_verified,
+                    st.ntp2_rejected,
+                    st.sspj_vectors_sanitized,
+                    st.ollama_requests_intercepted,
+                    st.wire_bytes_saved,
+                    evs.join(",")
+                );
+                http_json_response_ext("200 OK", "Audit-Log-v1", &json, allowed_origin, &cursor_hdr)
+            }
+        };
+    }
+
+    // GAP-09: Fail closed with 503 on all relay/pack/unpack/compute/session operations while halted.
+    if state.is_halted() && is_operational_route(method, route_path) {
+        state.record_audit(
+            config,
+            route_path,
+            "HALTED_REJECTED",
+            0,
+            0,
+            503,
+            elapsed_ms(started_at),
+            "request rejected while proxy halted".to_string(),
+            "halted_reject",
+        );
+        return http_json_response_ext(
+            "503 Service Unavailable",
+            "Proxy-Halted",
+            "{\"error\":\"proxy_halted\",\"halted\":true}",
+            allowed_origin,
+            "",
+        );
+    }
+
+    let path = route_path;
 
     if method == "POST" && path == "/v2/ntp02-pack" {
         let key = match resolve_ntp02_key(config) {
@@ -826,10 +1447,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             Ok(frame) => {
                 let hex = hex_encode(&frame);
                 state.record_audit(
+                    config,
                     "/v2/ntp02-pack",
                     "SIGNED_76B_HMAC_SHA256",
                     frame.len(),
                     256_u64.saturating_sub(frame.len() as u64),
+                    200,
+                    elapsed_ms(started_at),
                     format!("kid={kid} seq={seq} 76B NTPv0.2"),
                     "pack",
                 );
@@ -893,10 +1517,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         match res {
             Ok(unp) => {
                 state.record_audit(
+                    config,
                     "/v2/ntp02-verify-unpack",
                     "VERIFIED_HMAC128_FRESH",
                     76,
                     0,
+                    200,
+                    elapsed_ms(started_at),
                     format!("kid={} seq={} basis=0x{:016x}", unp.kid, unp.seq_nonce, unp.basis_id),
                     "verify_ok",
                 );
@@ -908,7 +1535,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("200 OK", "NTPv0.2-Verified", &json, allowed_origin, "");
             }
             Err(err_msg) => {
-                state.record_audit("/v2/ntp02-verify-unpack", "REJECTED", hex.len() / 2, 0, err_msg.clone(), "verify_err");
+                state.record_audit(config, "/v2/ntp02-verify-unpack", "REJECTED", hex.len() / 2, 0, 400, elapsed_ms(started_at), err_msg.clone(), "verify_err");
                 let json = format!("{{\"ntp02_verified\":false,\"error\":\"{}\"}}", json_escape(&err_msg));
                 return http_json_response_ext("400 Bad Request", "NTPv0.2-Rejected", &json, allowed_origin, "");
             }
@@ -954,10 +1581,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         match ntp03_pack_frame(&nums[..64], &ikm, kid, seq, DEFAULT_BASIS_DESCRIPTOR) {
             Ok(frame) => {
                 state.record_audit(
+                    config,
                     "/v2/ntp03-pack",
                     "SEALED_76B_CHACHA20_POLY1305",
                     frame.len(),
                     256_u64.saturating_sub(frame.len() as u64),
+                    200,
+                    elapsed_ms(started_at),
                     format!("kid={kid} seq={seq} 76B NTPv0.3 AEAD"),
                     "pack",
                 );
@@ -1020,10 +1650,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         match res {
             Ok(unp) => {
                 state.record_audit(
+                    config,
                     "/v2/ntp03-verify-unpack",
                     "DECRYPTED_AEAD_FRESH",
                     76,
                     0,
+                    200,
+                    elapsed_ms(started_at),
                     format!("kid={} seq={} basis=0x{:016x}", unp.kid, unp.seq_nonce, unp.basis_id),
                     "verify_ok",
                 );
@@ -1035,7 +1668,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("200 OK", "NTPv0.3-Decrypted", &json, allowed_origin, "");
             }
             Err(err_msg) => {
-                state.record_audit("/v2/ntp03-verify-unpack", "REJECTED", hex.len() / 2, 0, err_msg.clone(), "verify_err");
+                state.record_audit(config, "/v2/ntp03-verify-unpack", "REJECTED", hex.len() / 2, 0, 400, elapsed_ms(started_at), err_msg.clone(), "verify_err");
                 let json = format!("{{\"ntp03_verified\":false,\"error\":\"{}\"}}", json_escape(&err_msg));
                 return http_json_response_ext("400 Bad Request", "NTPv0.3-Rejected", &json, allowed_origin, "");
             }
@@ -1108,7 +1741,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                         );
                     };
                     if sessions.contains_key(&session_key) {
-                        state.record_audit("/v2/ntp04-handshake", "SESSION_EXISTS", 0, 0, format!("key={session_key}"), "verify_err");
+                        state.record_audit(config, "/v2/ntp04-handshake", "SESSION_EXISTS", 0, 0, 409, elapsed_ms(started_at), format!("key={session_key}"), "verify_err");
                         return http_json_response_ext(
                             "409 Conflict",
                             "NTPv0.4-Session-Exists",
@@ -1117,7 +1750,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                             "",
                         );
                     }
-                    if !has_explicit_key && sessions.values().any(|s| s.session_id == tr.session_id) {
+                    if !has_explicit_key && sessions.values().any(|s| s.session.session_id == tr.session_id) {
                         return http_json_response_ext(
                             "409 Conflict",
                             "NTPv0.4-Session-Collision",
@@ -1149,18 +1782,28 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                             }
                         }
                     }
-                    sessions.insert(session_key.clone(), sess);
+                    sessions.insert(
+                        session_key.clone(),
+                        ManagedNtp04Session {
+                            session: sess,
+                            confirmed: false,
+                            expected_c_confirm: tr.c_confirm,
+                        },
+                    );
                 }
                 state.record_audit(
+                    config,
                     "/v2/ntp04-handshake",
-                    "X25519_SESSION_ESTABLISHED",
+                    "X25519_AWAITING_C_CONFIRM",
                     64,
                     0,
-                    format!("key={session_key} sid={} auth={auth_label}", tr.session_id),
+                    200,
+                    elapsed_ms(started_at),
+                    format!("key={session_key} sid={} auth={auth_label} pending=c_confirm", tr.session_id),
                     "pack",
                 );
                 let json = format!(
-                    "{{\"handshake_ok\":true,\"protocol\":\"NTP-frame-v0.4\",\"wire_version\":\"0x05\",\"kex\":\"X25519 (RFC 7748)\",\"session_key\":\"{}\",\"session_id\":{},\"auth_mode\":\"{auth_label}\",\"basis_id\":\"0x{:016x}\",\"s_pub_hex\":\"{}\",\"s_nonce_hex\":\"{}\",\"s_confirm_hex\":\"{}\",\"transcript_hash_hex\":\"{}\"}}",
+                    "{{\"handshake_ok\":true,\"confirmed\":false,\"c_confirm_required\":true,\"confirm_endpoint\":\"/v2/ntp04-confirm\",\"protocol\":\"NTP-frame-v0.4\",\"wire_version\":\"0x05\",\"kex\":\"X25519 (RFC 7748)\",\"session_key\":\"{}\",\"session_id\":{},\"auth_mode\":\"{auth_label}\",\"basis_id\":\"0x{:016x}\",\"s_pub_hex\":\"{}\",\"s_nonce_hex\":\"{}\",\"s_confirm_hex\":\"{}\",\"transcript_hash_hex\":\"{}\"}}",
                     json_escape(&session_key),
                     tr.session_id,
                     tr.basis_id,
@@ -1169,14 +1812,157 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     hex_encode(&tr.s_confirm),
                     hex_encode(&tr.transcript_hash)
                 );
-                return http_json_response_ext("200 OK", "NTPv0.4-X25519-Ready", &json, allowed_origin, "");
+                return http_json_response_ext("200 OK", "NTPv0.4-X25519-Pending-Confirm", &json, allowed_origin, "");
             }
             Err(e) => {
-                state.record_audit("/v2/ntp04-handshake", "REJECTED", 0, 0, e.clone(), "verify_err");
+                state.record_audit(config, "/v2/ntp04-handshake", "REJECTED", 0, 0, 400, elapsed_ms(started_at), e.clone(), "verify_err");
                 return http_json_response_ext(
                     "400 Bad Request",
                     "NTPv0.4-Handshake-Rejected",
                     &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        }
+    }
+
+    // SSPJ-06: Mutual handshake verification (`c_confirm`) required before activating session.
+    if method == "POST" && path == "/v2/ntp04-confirm" {
+        let session_key = match extract_session_key(&headers, body) {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Missing-Session",
+                    "{\"confirmed\":false,\"error\":\"missing session_id (provide X-Neuralese-Session-Id header or session_id field)\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-Session-Id",
+                    &format!("{{\"confirmed\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let Some(cc_hex) = extract_string_field(body, "c_confirm_hex") else {
+            state.record_audit(
+                config,
+                "/v2/ntp04-confirm",
+                "C_CONFIRM_MISSING",
+                0,
+                0,
+                403,
+                elapsed_ms(started_at),
+                format!("key={session_key} missing c_confirm_hex"),
+                "verify_err",
+            );
+            return http_json_response_ext(
+                "403 Forbidden",
+                "NTPv0.4-Confirm-Rejected",
+                "{\"confirmed\":false,\"error\":\"missing c_confirm_hex\"}",
+                allowed_origin,
+                "",
+            );
+        };
+        let c_confirm: [u8; 32] = match hex_decode(&cc_hex) {
+            Ok(bytes) if bytes.len() == 32 => {
+                let mut arr = [0u8; 32];
+                arr.copy_from_slice(&bytes);
+                arr
+            }
+            _ => {
+                state.record_audit(
+                    config,
+                    "/v2/ntp04-confirm",
+                    "C_CONFIRM_INVALID",
+                    0,
+                    0,
+                    403,
+                    elapsed_ms(started_at),
+                    format!("key={session_key} invalid c_confirm_hex"),
+                    "verify_err",
+                );
+                return http_json_response_ext(
+                    "403 Forbidden",
+                    "NTPv0.4-Confirm-Rejected",
+                    "{\"confirmed\":false,\"error\":\"invalid c_confirm_hex (expected 32-byte hex)\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let res = if let Ok(mut sessions) = state.ntp04_sessions.lock() {
+            match sessions.get_mut(&session_key) {
+                Some(entry) if entry.confirmed => Err(("409 Conflict", "session already confirmed".to_string())),
+                Some(entry) => match Ntp04Session::verify_peer_confirm(&entry.expected_c_confirm, &c_confirm) {
+                    Ok(()) => {
+                        entry.confirmed = true;
+                        zeroize_bytes(&mut entry.expected_c_confirm);
+                        let auth_label = if entry.session.auth_mode == 1 {
+                            "PSK-bound"
+                        } else {
+                            "unauthenticated-ephemeral"
+                        };
+                        Ok((entry.session.session_id, auth_label))
+                    }
+                    Err(e) => Err(("403 Forbidden", e)),
+                },
+                None => Err(("404 Not Found", "unknown NTP v0.4 session_id".to_string())),
+            }
+        } else {
+            Err(("500 Internal Server Error", "session lock poisoned".to_string()))
+        };
+        match res {
+            Ok((sid, auth_label)) => {
+                state.record_audit(
+                    config,
+                    "/v2/ntp04-confirm",
+                    "X25519_SESSION_CONFIRMED",
+                    32,
+                    0,
+                    200,
+                    elapsed_ms(started_at),
+                    format!("key={session_key} sid={sid} auth={auth_label}"),
+                    "verify_ok",
+                );
+                let json = format!(
+                    "{{\"confirmed\":true,\"status\":\"active\",\"session_key\":\"{}\",\"session_id\":{},\"auth_mode\":\"{auth_label}\"}}",
+                    json_escape(&session_key),
+                    sid
+                );
+                return http_json_response_ext("200 OK", "NTPv0.4-X25519-Confirmed", &json, allowed_origin, "");
+            }
+            Err((status, msg)) => {
+                let code = if status.starts_with("403") {
+                    403
+                } else if status.starts_with("409") {
+                    409
+                } else if status.starts_with("404") {
+                    404
+                } else {
+                    500
+                };
+                state.record_audit(
+                    config,
+                    "/v2/ntp04-confirm",
+                    "C_CONFIRM_REJECTED",
+                    32,
+                    0,
+                    code,
+                    elapsed_ms(started_at),
+                    format!("key={session_key} {msg}"),
+                    "verify_err",
+                );
+                return http_json_response_ext(
+                    status,
+                    "NTPv0.4-Confirm-Rejected",
+                    &format!("{{\"confirmed\":false,\"error\":\"{}\"}}", json_escape(&msg)),
                     allowed_origin,
                     "",
                 );
@@ -1212,39 +1998,62 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         }
         let res = if let Ok(mut sessions) = state.ntp04_sessions.lock() {
             match sessions.get_mut(&session_key) {
-                Some(sess) => match sess.pack_frame(&nums[..64]) {
-                    Ok(f) => {
-                        if let Some(base) = state.counter_state_path.as_deref() {
-                            if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                                return http_json_response_ext(
-                                    "500 Internal Server Error",
-                                    "State-Persist-Failed",
-                                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
-                                    allowed_origin,
-                                    "",
-                                );
+                Some(entry) if !entry.confirmed => Err((
+                    "403 Forbidden",
+                    "NTPv0.4-Confirm-Required",
+                    "{\"error\":\"c_confirm required before session activation\",\"c_confirm_required\":true}".to_string(),
+                )),
+                Some(entry) => {
+                    let sess = &mut entry.session;
+                    match sess.pack_frame(&nums[..64]) {
+                        Ok(f) => {
+                            if let Some(base) = state.counter_state_path.as_deref() {
+                                if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
+                                    return http_json_response_ext(
+                                        "500 Internal Server Error",
+                                        "State-Persist-Failed",
+                                        &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                                        allowed_origin,
+                                        "",
+                                    );
+                                }
                             }
+                            Ok((sess.session_id, sess.epoch, sess.send_seq, f))
                         }
-                        Ok((sess.session_id, sess.epoch, sess.send_seq, f))
+                        Err(e) => Err((
+                            "400 Bad Request",
+                            "NTPv0.4-Pack-Rejected",
+                            format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                        )),
                     }
-                    Err(e) => Err(("400 Bad Request", e)),
-                },
-                None => Err(("404 Not Found", "unknown NTP v0.4 session_id".to_string())),
+                }
+                None => Err((
+                    "404 Not Found",
+                    "NTPv0.4-Pack-Rejected",
+                    "{\"error\":\"unknown NTP v0.4 session_id\"}".to_string(),
+                )),
             }
         } else {
-            Err(("500 Internal Server Error", "session lock poisoned".to_string()))
+            Err((
+                "500 Internal Server Error",
+                "NTPv0.4-Pack-Rejected",
+                "{\"error\":\"session lock poisoned\"}".to_string(),
+            ))
         };
         match res {
             Ok((sid, epoch, seq, frame)) => {
-                state.record_audit("/v2/ntp04-pack", "SEALED_76B_NTP04_S2C", frame.len(), 256_u64.saturating_sub(frame.len() as u64), format!("key={session_key} sid={sid} ep={epoch} seq={seq}"), "pack");
+                state.record_audit(config, "/v2/ntp04-pack", "SEALED_76B_NTP04_S2C", frame.len(), 256_u64.saturating_sub(frame.len() as u64), 200, elapsed_ms(started_at), format!("key={session_key} sid={sid} ep={epoch} seq={seq}"), "pack");
                 let json = format!(
                     "{{\"protocol\":\"NTP-frame-v0.4\",\"wire_version\":\"0x05\",\"session_key\":\"{}\",\"session_id\":{},\"epoch\":{},\"seq\":{},\"ntp04_wire_bytes\":{},\"frame_hex\":\"{}\"}}",
                     json_escape(&session_key), sid, epoch, seq, frame.len(), hex_encode(&frame)
                 );
                 return http_json_response_ext("200 OK", "NTPv0.4-Sealed-S2C", &json, allowed_origin, "");
             }
-            Err((status, e)) => {
-                return http_json_response_ext(status, "NTPv0.4-Pack-Rejected", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            Err((status, tag, body_json)) => {
+                if status.starts_with("403") {
+                    state.record_audit(config, "/v2/ntp04-pack", "C_CONFIRM_REQUIRED", 0, 0, 403, elapsed_ms(started_at), format!("key={session_key} unconfirmed session"), "verify_err");
+                }
+                return http_json_response_ext(status, tag, &body_json, allowed_origin, "");
             }
         }
     }
@@ -1278,34 +2087,43 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             Ok(bytes) => {
                 if let Ok(mut sessions) = state.ntp04_sessions.lock() {
                     match sessions.get_mut(&session_key) {
-                        Some(sess) => match sess.verify_and_unpack(&bytes) {
-                            Ok(unp) => {
-                                if let Some(base) = state.counter_state_path.as_deref() {
-                                    if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                                        return http_json_response_ext(
-                                            "500 Internal Server Error",
-                                            "State-Persist-Failed",
-                                            &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
-                                            allowed_origin,
-                                            "",
-                                        );
+                        Some(entry) if !entry.confirmed => Err((
+                            "403 Forbidden",
+                            "NTPv0.4-Confirm-Required",
+                            "c_confirm required before session activation".to_string(),
+                            true,
+                        )),
+                        Some(entry) => {
+                            let sess = &mut entry.session;
+                            match sess.verify_and_unpack(&bytes) {
+                                Ok(unp) => {
+                                    if let Some(base) = state.counter_state_path.as_deref() {
+                                        if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
+                                            return http_json_response_ext(
+                                                "500 Internal Server Error",
+                                                "State-Persist-Failed",
+                                                &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                                                allowed_origin,
+                                                "",
+                                            );
+                                        }
                                     }
+                                    Ok(unp)
                                 }
-                                Ok(unp)
+                                Err(e) => Err(("400 Bad Request", "NTPv0.4-Rejected", e, false)),
                             }
-                            Err(e) => Err(("400 Bad Request", e)),
-                        },
-                        None => Err(("404 Not Found", "unknown NTP v0.4 session_id".to_string())),
+                        }
+                        None => Err(("404 Not Found", "NTPv0.4-Rejected", "unknown NTP v0.4 session_id".to_string(), false)),
                     }
                 } else {
-                    Err(("500 Internal Server Error", "session lock poisoned".to_string()))
+                    Err(("500 Internal Server Error", "NTPv0.4-Rejected", "session lock poisoned".to_string(), false))
                 }
             }
-            Err(e) => Err(("400 Bad Request", e)),
+            Err(e) => Err(("400 Bad Request", "NTPv0.4-Rejected", e, false)),
         };
         match res {
             Ok(unp) => {
-                state.record_audit("/v2/ntp04-verify-unpack", "DECRYPTED_NTP04_C2S", 76, 0, format!("key={session_key} sid={} ep={} seq={}", unp.session_id, unp.epoch, unp.seq), "verify_ok");
+                state.record_audit(config, "/v2/ntp04-verify-unpack", "DECRYPTED_NTP04_C2S", 76, 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={} ep={} seq={}", unp.session_id, unp.epoch, unp.seq), "verify_ok");
                 let ir = unp.bulk_ir_state.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
                 let json = format!(
                     "{{\"ntp04_verified\":true,\"session_key\":\"{}\",\"session_id\":{},\"epoch\":{},\"seq\":{},\"basis_id\":\"0x{:016x}\",\"bulk_ir_state\":[{ir}]}}",
@@ -1313,9 +2131,26 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 );
                 return http_json_response_ext("200 OK", "NTPv0.4-Decrypted-C2S", &json, allowed_origin, "");
             }
-            Err((status, err_msg)) => {
-                state.record_audit("/v2/ntp04-verify-unpack", "REJECTED", hex.len() / 2, 0, err_msg.clone(), "verify_err");
-                return http_json_response_ext(status, "NTPv0.4-Rejected", &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&err_msg)), allowed_origin, "");
+            Err((status, tag, err_msg, confirm_req)) => {
+                let code = if status.starts_with("403") {
+                    403
+                } else if status.starts_with("404") {
+                    404
+                } else if status.starts_with("500") {
+                    500
+                } else {
+                    400
+                };
+                let verdict = if confirm_req { "C_CONFIRM_REQUIRED" } else { "REJECTED" };
+                state.record_audit(config, "/v2/ntp04-verify-unpack", verdict, hex.len() / 2, 0, code, elapsed_ms(started_at), err_msg.clone(), "verify_err");
+                let extra_field = if confirm_req { ",\"c_confirm_required\":true" } else { "" };
+                return http_json_response_ext(
+                    status,
+                    tag,
+                    &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"{extra_field}}}", json_escape(&err_msg)),
+                    allowed_origin,
+                    "",
+                );
             }
         }
     }
@@ -1344,35 +2179,54 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         };
         let res = if let Ok(mut sessions) = state.ntp04_sessions.lock() {
             match sessions.get_mut(&session_key) {
-                Some(sess) => match sess.rotate() {
-                    Ok(ep) => {
-                        if let Some(base) = state.counter_state_path.as_deref() {
-                            if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                                return http_json_response_ext(
-                                    "500 Internal Server Error",
-                                    "State-Persist-Failed",
-                                    &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)),
-                                    allowed_origin,
-                                    "",
-                                );
+                Some(entry) if !entry.confirmed => Err((
+                    "403 Forbidden",
+                    "NTPv0.4-Confirm-Required",
+                    "c_confirm required before session activation".to_string(),
+                    true,
+                )),
+                Some(entry) => {
+                    let sess = &mut entry.session;
+                    match sess.rotate() {
+                        Ok(ep) => {
+                            if let Some(base) = state.counter_state_path.as_deref() {
+                                if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
+                                    return http_json_response_ext(
+                                        "500 Internal Server Error",
+                                        "State-Persist-Failed",
+                                        &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                                        allowed_origin,
+                                        "",
+                                    );
+                                }
                             }
+                            Ok((sess.session_id, ep))
                         }
-                        Ok((sess.session_id, ep))
+                        Err(e) => Err(("400 Bad Request", "NTPv0.4-Rotate-Rejected", e, false)),
                     }
-                    Err(e) => Err(("400 Bad Request", e)),
-                },
-                None => Err(("404 Not Found", "unknown NTP v0.4 session_id".to_string())),
+                }
+                None => Err(("404 Not Found", "NTPv0.4-Rotate-Rejected", "unknown NTP v0.4 session_id".to_string(), false)),
             }
         } else {
-            Err(("500 Internal Server Error", "session lock poisoned".to_string()))
+            Err(("500 Internal Server Error", "NTPv0.4-Rotate-Rejected", "session lock poisoned".to_string(), false))
         };
         match res {
             Ok((sid, ep)) => {
-                state.record_audit("/v2/ntp04-rotate", "EPOCH_ROTATED", 0, 0, format!("key={session_key} sid={sid} new_epoch={ep}"), "pack");
+                state.record_audit(config, "/v2/ntp04-rotate", "EPOCH_ROTATED", 0, 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={sid} new_epoch={ep}"), "pack");
                 return http_json_response_ext("200 OK", "NTPv0.4-Rotated", &format!("{{\"rotated\":true,\"session_key\":\"{}\",\"session_id\":{},\"epoch\":{}}}", json_escape(&session_key), sid, ep), allowed_origin, "");
             }
-            Err((status, e)) => {
-                return http_json_response_ext(status, "NTPv0.4-Rotate-Rejected", &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            Err((status, tag, e, confirm_req)) => {
+                if confirm_req {
+                    state.record_audit(config, "/v2/ntp04-rotate", "C_CONFIRM_REQUIRED", 0, 0, 403, elapsed_ms(started_at), format!("key={session_key} {e}"), "verify_err");
+                }
+                let extra_field = if confirm_req { ",\"c_confirm_required\":true" } else { "" };
+                return http_json_response_ext(
+                    status,
+                    tag,
+                    &format!("{{\"rotated\":false,\"error\":\"{}\"{extra_field}}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
             }
         }
     }
@@ -1391,10 +2245,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         let frame = ntp2_pack_holographic_frame(&nums[..64], key);
         let hex = hex_encode(&frame);
         state.record_audit(
+            config,
             "/v2/ntp2-pack",
             "SIGNED_52B",
             frame.len(),
             256_u64.saturating_sub(frame.len() as u64),
+            200,
+            elapsed_ms(started_at),
             format!("64xF32 -> {}B NTP/2", frame.len()),
             "pack",
         );
@@ -1426,10 +2283,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         match hex_decode(&hex).and_then(|b| ntp2_verify_and_unpack(&b, key)) {
             Ok(unp) => {
                 state.record_audit(
+                    config,
                     "/v2/ntp2-verify-unpack",
                     "VERIFIED_0x03FF",
                     52,
                     0,
+                    200,
+                    elapsed_ms(started_at),
                     format!("CHSH={:.4} Heyting={}", (unp.chsh_x10000 as f64) / 10000.0, unp.heyting_triples),
                     "verify_ok",
                 );
@@ -1452,10 +2312,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             }
             Err(err_msg) => {
                 state.record_audit(
+                    config,
                     "/v2/ntp2-verify-unpack",
                     "REJECTED",
                     hex.len() / 2,
                     0,
+                    400,
+                    elapsed_ms(started_at),
                     err_msg.clone(),
                     "verify_err",
                 );
@@ -1480,7 +2343,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             match hex_decode(&hex) {
                 Ok(b) => b,
                 Err(e) => {
-                    state.record_audit("/v2/ntp2-relay", "REJECTED_HEX", 0, 0, e.clone(), "verify_err");
+                    state.record_audit(config, "/v2/ntp2-relay", "REJECTED_HEX", 0, 0, 400, elapsed_ms(started_at), e.clone(), "verify_err");
                     return http_json_response_ext(
                         "400 Bad Request",
                         "NTP/2-Relay-Rejected",
@@ -1500,10 +2363,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         match ntp2_verify_and_unpack(&frame, key) {
             Ok(unp) => {
                 state.record_audit(
+                    config,
                     "/v2/ntp2-relay",
                     "RELAYED_LAN_NO_CLOUD",
                     frame.len(),
                     256_u64.saturating_sub(frame.len() as u64),
+                    200,
+                    elapsed_ms(started_at),
                     format!("52B NTP/2 vs 256B raw vs {}B UTF-8", text_utf8_bytes),
                     "verify_ok",
                 );
@@ -1524,7 +2390,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("200 OK", "NTP/2-LAN-Relay", &json, allowed_origin, "");
             }
             Err(err_msg) => {
-                state.record_audit("/v2/ntp2-relay", "REJECTED", frame.len(), 0, err_msg.clone(), "verify_err");
+                state.record_audit(config, "/v2/ntp2-relay", "REJECTED", frame.len(), 0, 400, elapsed_ms(started_at), err_msg.clone(), "verify_err");
                 let json = format!("{{\"relay_ok\":false,\"error\":\"{}\"}}", json_escape(&err_msg));
                 return http_json_response_ext("400 Bad Request", "NTP/2-Relay-Rejected", &json, allowed_origin, "");
             }
@@ -1578,10 +2444,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         };
 
         state.record_audit(
+            config,
             path,
             "OLLAMA_SSPJ_SANITIZED",
             frame_len,
             ((raw_vec.len() * 4) as u64).saturating_sub(frame_len as u64),
+            200,
+            elapsed_ms(started_at),
             format!("model={} src={} dim={} cos={:.4}", model, upstream_source, clean.len(), cos),
             "ollama",
         );
@@ -1611,10 +2480,13 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         let tail_e_before: f64 = nums[r_cut..].iter().map(|v| v * v).sum::<f64>() / ((nums.len() - r_cut).max(1) as f64);
         let tail_e_after: f64 = clean[r_cut..].iter().map(|v| v * v).sum::<f64>() / ((clean.len() - r_cut).max(1) as f64);
         state.record_audit(
+            config,
             "/v1/audit-sanitize",
             "SSPJ_CLEAN",
             nums.len() * 4,
             0,
+            200,
+            elapsed_ms(started_at),
             format!("dim={} tail {:.5}->{:.5}", nums.len(), tail_e_before, tail_e_after),
             "sspj",
         );
@@ -1673,7 +2545,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     // SSPJ-07: Never forward unmatched paths blindly to local Ollama.
-    state.record_audit(path, "ROUTE_NOT_ALLOWED", 0, 0, "blocked unknown path".to_string(), "verify_err");
+    state.record_audit(config, path, "ROUTE_NOT_ALLOWED", 0, 0, 404, elapsed_ms(started_at), "blocked unknown path".to_string(), "verify_err");
     http_json_response_ext(
         "404 Not Found",
         "Route-Not-Allowed",
@@ -1938,6 +2810,22 @@ mod tests {
         assert!(get_ok.contains("Access-Control-Allow-Origin: https://app.local\r\n"));
     }
 
+    fn extract_header_value<'a>(resp: &'a str, name: &str) -> Option<&'a str> {
+        let (head, _) = resp.split_once("\r\n\r\n")?;
+        for line in head.split("\r\n").skip(1) {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case(name) {
+                    return Some(v.trim());
+                }
+            }
+        }
+        None
+    }
+
+    fn extract_resp_body(resp: &str) -> &str {
+        resp.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("")
+    }
+
     #[test]
     fn test_sspj03_bearer_auth_fail_closed_and_health_minimal() {
         let unset_cfg = ProxyConfig::default();
@@ -1947,12 +2835,16 @@ mod tests {
         assert!(health.starts_with("HTTP/1.1 200 OK"));
         assert!(health.contains("\"status\":\"ok\""));
         assert!(health.contains("\"protocol\":\"NTP/2\""));
+        assert!(health.contains("\"halted\":false"));
         assert!(!health.contains("post_lindblad_chsh"));
         assert!(!health.contains("heyting_triples_verified"));
 
         for req in [
             "GET /v1/audit-log HTTP/1.1\r\n\r\n",
+            "GET /v1/audit-log?format=jsonl HTTP/1.1\r\n\r\n",
+            "POST /v1/control/halt HTTP/1.1\r\n\r\n{}",
             "POST /v2/ntp04-handshake HTTP/1.1\r\n\r\n{}",
+            "POST /v2/ntp04-confirm HTTP/1.1\r\n\r\n{}",
             "POST /v2/ntp04-pack HTTP/1.1\r\n\r\n{}",
             "POST /v2/ntp04-unpack HTTP/1.1\r\n\r\n{}",
             "POST /v2/ntp04-verify-unpack HTTP/1.1\r\n\r\n{}",
@@ -1968,11 +2860,15 @@ mod tests {
         let cfg = auth_config("super-secret-token");
         for req in [
             "GET /v1/audit-log HTTP/1.1\r\n\r\n",
+            "GET /v1/audit-log?format=jsonl HTTP/1.1\r\n\r\n",
+            "POST /v1/control/halt HTTP/1.1\r\n\r\n{}",
+            "POST /v1/control/halt HTTP/1.1\r\nAuthorization: Bearer wrong-token\r\n\r\n{}",
             "GET /v1/audit-log HTTP/1.1\r\nAuthorization: Basic c3VwZXI=\r\n\r\n",
             "GET /v1/audit-log HTTP/1.1\r\nAuthorization: Bearer wrong-token\r\n\r\n",
             "GET /v1/audit-log HTTP/1.1\r\nAuthorization: Bearer  super-secret-token\r\n\r\n",
             "GET /v1/audit-log HTTP/1.1\r\nAuthorization: Bearer super-secret-token\r\nAuthorization: Bearer super-secret-token\r\n\r\n",
             "POST /v2/ntp04-handshake HTTP/1.1\r\n\r\n{}",
+            "POST /v2/ntp04-confirm HTTP/1.1\r\n\r\n{}",
             "POST /v2/ntp04-pack HTTP/1.1\r\n\r\n{}",
             "POST /v2/ntp04-unpack HTTP/1.1\r\n\r\n{}",
             "POST /v2/ntp04-rotate HTTP/1.1\r\n\r\n{}",
@@ -2001,7 +2897,7 @@ mod tests {
         let (b_priv, b_pub, b_nonce) = test_client_keypair(0x22);
         let (_, c_pub, c_nonce) = test_client_keypair(0x33);
 
-        // Session A handshake
+        // Session A handshake + mutual c_confirm
         let hs_a = handle_http_request_with_state(
             &format!(
                 "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-sess\r\nX-Neuralese-Session-Id: sess-a\r\n\r\n{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\"}}",
@@ -2014,7 +2910,16 @@ mod tests {
         assert!(hs_a.starts_with("HTTP/1.1 200 OK"), "{hs_a}");
         let s_pub_a: [u8; 32] = hex_decode(&extract_json_str(&hs_a, "s_pub_hex")).unwrap().try_into().unwrap();
         let s_nonce_a: [u8; 32] = hex_decode(&extract_json_str(&hs_a, "s_nonce_hex")).unwrap().try_into().unwrap();
-        let (mut cli_a, _) = Ntp04Session::from_handshake(Role::Client, &a_priv, &s_pub_a, &a_nonce, &s_nonce_a, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
+        let (mut cli_a, tr_a) = Ntp04Session::from_handshake(Role::Client, &a_priv, &s_pub_a, &a_nonce, &s_nonce_a, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
+        let conf_a = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-sess\r\nX-Neuralese-Session-Id: sess-a\r\n\r\n{{\"c_confirm_hex\":\"{}\"}}",
+                hex_encode(&tr_a.c_confirm)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(conf_a.starts_with("HTTP/1.1 200 OK"), "{conf_a}");
 
         // Attempt to hijack/overwrite sess-a MUST return 409 Conflict
         let hijack = handle_http_request_with_state(
@@ -2028,7 +2933,7 @@ mod tests {
         );
         assert!(hijack.starts_with("HTTP/1.1 409 Conflict"), "{hijack}");
 
-        // Session B handshake succeeds without affecting A
+        // Session B handshake + mutual c_confirm succeeds without affecting A
         let hs_b = handle_http_request_with_state(
             &format!(
                 "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-sess\r\nX-Neuralese-Session-Id: sess-b\r\n\r\n{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\"}}",
@@ -2041,7 +2946,16 @@ mod tests {
         assert!(hs_b.starts_with("HTTP/1.1 200 OK"), "{hs_b}");
         let s_pub_b: [u8; 32] = hex_decode(&extract_json_str(&hs_b, "s_pub_hex")).unwrap().try_into().unwrap();
         let s_nonce_b: [u8; 32] = hex_decode(&extract_json_str(&hs_b, "s_nonce_hex")).unwrap().try_into().unwrap();
-        let (mut cli_b, _) = Ntp04Session::from_handshake(Role::Client, &b_priv, &s_pub_b, &b_nonce, &s_nonce_b, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
+        let (mut cli_b, tr_b) = Ntp04Session::from_handshake(Role::Client, &b_priv, &s_pub_b, &b_nonce, &s_nonce_b, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
+        let conf_b = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-sess\r\nX-Neuralese-Session-Id: sess-b\r\n\r\n{{\"c_confirm_hex\":\"{}\"}}",
+                hex_encode(&tr_b.c_confirm)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(conf_b.starts_with("HTTP/1.1 200 OK"), "{conf_b}");
 
         // Capacity bound (max=2) refuses 3rd session without evicting A or B
         let hs_c = handle_http_request_with_state(
@@ -2251,6 +3165,420 @@ mod tests {
         assert!(handle_http_request_with_state(&v3_req, &cfg, &st2).starts_with("HTTP/1.1 400 Bad Request"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_gap09_control_halt_auth_fail_closed_and_no_rearm() {
+        let unset_cfg = ProxyConfig::default();
+        let cfg = auth_config("tok-halt-secret-99");
+        let st = ProxyState::default();
+
+        // Non-dev unset token fails closed with 503 and does NOT halt.
+        let unset_halt = handle_http_request_with_state("POST /v1/control/halt HTTP/1.1\r\n\r\n{}", &unset_cfg, &st);
+        assert!(unset_halt.starts_with("HTTP/1.1 503 Service Unavailable"), "{unset_halt}");
+        assert!(!st.is_halted());
+
+        // Missing or wrong bearer token returns 401 and does NOT halt.
+        for bad in [
+            "POST /v1/control/halt HTTP/1.1\r\n\r\n{}",
+            "POST /v1/control/halt HTTP/1.1\r\nAuthorization: Bearer wrong\r\n\r\n{}",
+        ] {
+            let resp = handle_http_request_with_state(bad, &cfg, &st);
+            assert!(resp.starts_with("HTTP/1.1 401 Unauthorized"), "{resp}");
+            assert!(!st.is_halted());
+        }
+
+        let health_before = handle_http_request_with_state("GET /health HTTP/1.1\r\n\r\n", &cfg, &st);
+        assert!(health_before.contains("\"status\":\"ok\""));
+        assert!(health_before.contains("\"halted\":false"));
+
+        // Authorized halt succeeds and records halted_at + reason.
+        let halt_resp = handle_http_request_with_state(
+            "POST /v1/control/halt HTTP/1.1\r\nAuthorization: Bearer tok-halt-secret-99\r\n\r\n{\"reason\":\"operator emergency stop\"}",
+            &cfg,
+            &st,
+        );
+        assert!(halt_resp.starts_with("HTTP/1.1 200 OK"), "{halt_resp}");
+        assert!(halt_resp.contains("\"ok\":true"));
+        assert!(halt_resp.contains("\"halted\":true"));
+        assert!(halt_resp.contains("\"reason\":\"operator emergency stop\""));
+        let halted_at = extract_json_str(&halt_resp, "halted_at");
+        assert!(halted_at.ends_with("+00:00") && halted_at.contains('T'), "{halted_at}");
+        assert!(st.is_halted());
+
+        // Second halt is idempotent and preserves the first halted_at + reason.
+        let halt_again = handle_http_request_with_state(
+            "POST /v1/control/halt HTTP/1.1\r\nAuthorization: Bearer tok-halt-secret-99\r\n\r\n{\"reason\":\"later reason\"}",
+            &cfg,
+            &st,
+        );
+        assert!(halt_again.starts_with("HTTP/1.1 200 OK"), "{halt_again}");
+        assert_eq!(extract_json_str(&halt_again, "halted_at"), halted_at);
+        assert_eq!(extract_json_str(&halt_again, "reason"), "operator emergency stop");
+
+        // /health stays accessible and reports halted: true without leaking internal reason.
+        let health_after = handle_http_request_with_state("GET /health HTTP/1.1\r\n\r\n", &cfg, &st);
+        assert!(health_after.starts_with("HTTP/1.1 200 OK"));
+        assert!(health_after.contains("\"status\":\"halted\""));
+        assert!(health_after.contains("\"halted\":true"));
+        assert!(!health_after.contains("operator emergency stop"));
+
+        // All operational routes fail closed with 503 {"error":"proxy_halted","halted":true}.
+        for path in [
+            "/v2/ntp02-pack",
+            "/v2/ntp02-verify-unpack",
+            "/v2/ntp03-pack",
+            "/v2/ntp03-verify-unpack",
+            "/v2/ntp04-handshake",
+            "/v2/ntp04-confirm",
+            "/v2/ntp04-pack",
+            "/v2/ntp04-verify-unpack",
+            "/v2/ntp04-rotate",
+            "/v2/ntp2-pack",
+            "/v2/ntp2-verify-unpack",
+            "/v2/ntp2-relay",
+            "/api/embed",
+            "/api/embeddings",
+            "/v1/audit-sanitize",
+            "/v1/mera-compress",
+            "/v1/bridge-relay",
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer tok-halt-secret-99\r\n\r\n{{}}"),
+                &cfg,
+                &st,
+            );
+            assert!(resp.starts_with("HTTP/1.1 503 Service Unavailable"), "expected 503 for {path}, got {resp}");
+            assert_eq!(extract_resp_body(&resp), "{\"error\":\"proxy_halted\",\"halted\":true}");
+        }
+
+        // No auto-rearm endpoint exists (all return 404 and halted stays true).
+        for req in [
+            "POST /v1/control/rearm HTTP/1.1\r\nAuthorization: Bearer tok-halt-secret-99\r\n\r\n{}",
+            "POST /v1/control/unhalt HTTP/1.1\r\nAuthorization: Bearer tok-halt-secret-99\r\n\r\n{}",
+            "DELETE /v1/control/halt HTTP/1.1\r\nAuthorization: Bearer tok-halt-secret-99\r\n\r\n",
+        ] {
+            let resp = handle_http_request_with_state(req, &cfg, &st);
+            assert!(resp.starts_with("HTTP/1.1 404 Not Found"), "expected 404 for {req}, got {resp}");
+            assert!(st.is_halted());
+        }
+
+        // Audit log remains readable with auth while halted and records kill_switch_active:true.
+        let audit_jsonl = handle_http_request_with_state(
+            "GET /v1/audit-log?format=jsonl HTTP/1.1\r\nAuthorization: Bearer tok-halt-secret-99\r\n\r\n",
+            &cfg,
+            &st,
+        );
+        assert!(audit_jsonl.starts_with("HTTP/1.1 200 OK"));
+        assert!(audit_jsonl.contains("\"component\":\"kill_switch\""));
+        assert!(audit_jsonl.contains("\"kill_switch_active\":true"));
+        assert!(audit_jsonl.contains("\"verdict\":\"PROXY_HALTED\""));
+    }
+
+    #[test]
+    fn test_gap09_audit_log_jsonl_ring_bound_cursor_and_redaction() {
+        let secret_token = "tok-audit-SUPERSECRET-token-88";
+        let raw_psk = "unit-test-psk-20261225";
+        let psk_hex = hex_encode(raw_psk.as_bytes());
+        let cfg = auth_config(secret_token);
+        let st = ProxyState::default();
+
+        // Auth checks on ?format=jsonl
+        let unset = handle_http_request_with_state(
+            "GET /v1/audit-log?format=jsonl HTTP/1.1\r\n\r\n",
+            &ProxyConfig::default(),
+            &st,
+        );
+        assert!(unset.starts_with("HTTP/1.1 503 Service Unavailable"));
+        let unauth = handle_http_request_with_state(
+            "GET /v1/audit-log?format=jsonl HTTP/1.1\r\n\r\n",
+            &cfg,
+            &st,
+        );
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+
+        // Invalid query params fail cleanly with 400.
+        for bad_q in [
+            "/v1/audit-log?format=xml",
+            "/v1/audit-log?since=-1",
+            "/v1/audit-log?since=bad_cursor",
+            "/v1/audit-log?format=jsonl&format=json",
+            "/v1/audit-log?since=1&since=2",
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!("GET {bad_q} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+                &cfg,
+                &st,
+            );
+            assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "expected 400 for {bad_q}, got {resp}");
+        }
+
+        // Push more than MAX_AUDIT_EVENTS (500) entries total (2 auth rejections above + 536 sanitizes + 1 canary 404 + 1 halt = 540).
+        let total = (MAX_AUDIT_EVENTS + 40) as u64;
+        for i in 0..total - 4 {
+            let req = format!(
+                "POST /v1/audit-sanitize?token=query_secret_{i} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n[0.5,-0.2,0.3,0.1]"
+            );
+            let r = handle_http_request_with_state(&req, &cfg, &st);
+            assert!(r.starts_with("HTTP/1.1 200 OK"));
+        }
+        // Inject canary secrets into an unknown path + halt reason to verify redaction end-to-end.
+        let canary_path = format!(
+            "GET /v1/probe-sk-canarySECRET1234-AIzaSyDummyCanaryKey999?api_key=query_key_777 HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"
+        );
+        let r_canary_path = handle_http_request_with_state(&canary_path, &cfg, &st);
+        assert!(r_canary_path.starts_with("HTTP/1.1 404 Not Found"));
+        let r_halt = handle_http_request_with_state(
+            &format!(
+                "POST /v1/control/halt HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n{{\"reason\":\"tok={secret_token} psk={psk_hex} raw={raw_psk} Bearer leaked_bearer_999 sk-canarySECRET1234 AIzaSyDummyCanaryKey999 CANARY_SECRET_XYZ\"}}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(r_halt.starts_with("HTTP/1.1 200 OK"));
+
+        let jsonl_resp = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=jsonl HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st,
+        );
+        assert!(jsonl_resp.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(extract_header_value(&jsonl_resp, "content-type"), Some("application/x-ndjson"));
+        let cursor = extract_header_value(&jsonl_resp, "x-audit-cursor")
+            .expect("missing X-Audit-Cursor")
+            .parse::<u64>()
+            .unwrap();
+        assert_eq!(cursor, total);
+
+        let body = extract_resp_body(&jsonl_resp);
+        let lines: Vec<&str> = body.lines().collect();
+        assert_eq!(lines.len(), MAX_AUDIT_EVENTS, "ring buffer must cap at {MAX_AUDIT_EVENTS}");
+        let expected_first = total - (MAX_AUDIT_EVENTS as u64) + 1;
+        for (idx, line) in lines.iter().enumerate() {
+            let expected_seq = expected_first + (idx as u64);
+            assert!(line.contains(&format!("\"seq\":{expected_seq},")), "line {idx} seq mismatch: {line}");
+            assert!(line.contains("\"schema_version\":\"proto-agi-trace/1.0\""));
+            for required in [
+                "\"trace_id\":\"tr_",
+                "\"ts\":\"",
+                "\"component\":\"",
+                "\"tier\":",
+                "\"model_id\":null",
+                "\"cost_usd\":0.0",
+                "\"budget_remaining_usd\":0.0",
+                "\"latency_ms\":",
+                "\"tokens_in\":0",
+                "\"tokens_out\":0",
+                "\"firewall_decision\":\"",
+                "\"sensitive\":false",
+                "\"approval_status\":\"not_required\"",
+                "\"kill_switch_active\":",
+                "\"route_reason\":\"",
+                "\"status\":\"",
+                "\"metadata\":{",
+            ] {
+                assert!(line.contains(required), "missing {required} in {line}");
+            }
+        }
+
+        // Verify zero secret leaks in both JSONL and JSON views.
+        let json_resp = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=json&since={} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n", total - 2),
+            &cfg,
+            &st,
+        );
+        assert!(json_resp.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(extract_header_value(&json_resp, "x-audit-cursor"), Some(total.to_string().as_str()));
+        let json_body = extract_resp_body(&json_resp);
+        assert!(json_body.contains("\"firewall\":\"SSPJ-Proxy-v1\""));
+        assert!(json_body.contains(&format!("\"seq\":{}", total - 1)));
+        assert!(json_body.contains(&format!("\"seq\":{total}")));
+        assert!(!json_body.contains(&format!("\"seq\":{}", total - 2)));
+
+        for haystack in [body, json_body, extract_resp_body(&r_halt)] {
+            for leak in [
+                secret_token,
+                psk_hex.as_str(),
+                raw_psk,
+                "leaked_bearer_999",
+                "sk-canarySECRET1234",
+                "AIzaSyDummyCanaryKey999",
+                "CANARY_SECRET_XYZ",
+                "query_secret_",
+                "query_key_777",
+            ] {
+                assert!(!haystack.contains(leak), "secret leaked in output: {leak} within {haystack}");
+            }
+        }
+
+        // Cursor pagination via ?since=
+        let since_resp = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=jsonl&since={} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n", total - 5),
+            &cfg,
+            &st,
+        );
+        assert!(since_resp.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(extract_header_value(&since_resp, "x-audit-cursor"), Some(total.to_string().as_str()));
+        let since_lines: Vec<&str> = extract_resp_body(&since_resp).lines().collect();
+        assert_eq!(since_lines.len(), 5);
+        assert!(since_lines[0].contains(&format!("\"seq\":{}", total - 4)));
+        assert!(since_lines[4].contains(&format!("\"seq\":{total}")));
+
+        let empty_resp = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=jsonl&since={total} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st,
+        );
+        assert!(empty_resp.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(extract_header_value(&empty_resp, "x-audit-cursor"), Some(total.to_string().as_str()));
+        assert_eq!(extract_resp_body(&empty_resp), "");
+    }
+
+    #[test]
+    fn test_sspj06_ntp04_c_confirm_mutual_verification() {
+        let cfg = auth_config("tok-confirm");
+        let psk = b"unit-test-psk-20261225";
+        let st = ProxyState::default();
+
+        let (c_priv, c_pub, c_nonce) = test_client_keypair(0x44);
+        let hs = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\"}}",
+                hex_encode(&c_pub),
+                hex_encode(&c_nonce)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+        assert!(hs.contains("\"confirmed\":false"));
+        assert!(hs.contains("\"c_confirm_required\":true"));
+
+        let s_pub: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_pub_hex")).unwrap().try_into().unwrap();
+        let s_nonce: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_nonce_hex")).unwrap().try_into().unwrap();
+        let (mut cli, tr_c) = Ntp04Session::from_handshake(
+            Role::Client,
+            &c_priv,
+            &s_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            psk,
+        )
+        .unwrap();
+        let s_confirm: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_confirm_hex")).unwrap().try_into().unwrap();
+        Ntp04Session::verify_peer_confirm(&tr_c.s_confirm, &s_confirm).unwrap();
+
+        let thought: Vec<f64> = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+        let frame = cli.pack_frame(&thought).unwrap();
+
+        // Protected session endpoints MUST reject with 403 before c_confirm.
+        for (path, payload) in [
+            ("/v2/ntp04-pack", "{}".to_string()),
+            ("/v2/ntp04-verify-unpack", format!("{{\"frame_hex\":\"{}\"}}", hex_encode(&frame))),
+            ("/v2/ntp04-rotate", "{}".to_string()),
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!(
+                    "POST {path} HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{payload}"
+                ),
+                &cfg,
+                &st,
+            );
+            assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "expected 403 for {path} before confirm, got {resp}");
+            assert!(resp.contains("\"c_confirm_required\":true"));
+        }
+
+        // Unauthenticated confirm -> 401; unknown session -> 404.
+        let conf_unauth = handle_http_request_with_state(
+            "POST /v2/ntp04-confirm HTTP/1.1\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(conf_unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+        let conf_unknown = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: no-such\r\n\r\n{{\"c_confirm_hex\":\"{}\"}}",
+                hex_encode(&tr_c.c_confirm)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(conf_unknown.starts_with("HTTP/1.1 404 Not Found"));
+
+        // Missing, malformed, wrong-length, and 1-bit flipped c_confirm ALL rejected with 403.
+        let mut wrong_confirm = tr_c.c_confirm;
+        wrong_confirm[0] ^= 0x01;
+        for body in [
+            "{}".to_string(),
+            "{\"c_confirm_hex\":\"zzzz\"}".to_string(),
+            "{\"c_confirm_hex\":\"001122\"}".to_string(),
+            format!("{{\"c_confirm_hex\":\"{}\"}}", hex_encode(&wrong_confirm)),
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!(
+                    "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{body}"
+                ),
+                &cfg,
+                &st,
+            );
+            assert!(resp.starts_with("HTTP/1.1 403 Forbidden"), "expected 403 for {body}, got {resp}");
+        }
+
+        // Session still unconfirmed after failed confirm attempts.
+        let still_blocked = handle_http_request_with_state(
+            "POST /v2/ntp04-pack HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(still_blocked.starts_with("HTTP/1.1 403 Forbidden"));
+
+        // Valid c_confirm activates the session.
+        let conf_ok = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{{\"c_confirm_hex\":\"{}\"}}",
+                hex_encode(&tr_c.c_confirm)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(conf_ok.starts_with("HTTP/1.1 200 OK"), "{conf_ok}");
+        assert!(conf_ok.contains("\"confirmed\":true"));
+        assert!(conf_ok.contains("\"status\":\"active\""));
+
+        // Duplicate confirm refused with 409.
+        let conf_dup = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{{\"c_confirm_hex\":\"{}\"}}",
+                hex_encode(&tr_c.c_confirm)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(conf_dup.starts_with("HTTP/1.1 409 Conflict"), "{conf_dup}");
+
+        // Now unpack, pack, and rotate all succeed.
+        let unp_ok = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{{\"frame_hex\":\"{}\"}}",
+                hex_encode(&frame)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(unp_ok.starts_with("HTTP/1.1 200 OK"), "{unp_ok}");
+        let pack_ok = handle_http_request_with_state(
+            "POST /v2/ntp04-pack HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(pack_ok.starts_with("HTTP/1.1 200 OK"), "{pack_ok}");
+        let rot_ok = handle_http_request_with_state(
+            "POST /v2/ntp04-rotate HTTP/1.1\r\nAuthorization: Bearer tok-confirm\r\nX-Neuralese-Session-Id: sess-confirm\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(rot_ok.starts_with("HTTP/1.1 200 OK"), "{rot_ok}");
     }
 
     #[test]
