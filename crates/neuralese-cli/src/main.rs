@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use neuralese_sdk_core::decalogy_ext::{run_decalogy_layers_8_9_10, DecalogyExtensionReport};
 use neuralese_sdk_core::heptalogy_pipeline::{build_adversarial_test_batch, run_heptalogy_pipeline, HeptalogyAuditReport};
-use neuralese_sdk_core::http_proxy::{handle_http_request, serve_firewall_proxy};
+use neuralese_sdk_core::http_proxy::{handle_http_request_with_state, serve_firewall_proxy, ProxyConfig, ProxyState};
 use neuralese_sdk_core::mcp_server::handle_mcp_jsonrpc_line;
 use neuralese_sdk_core::ntp2_protocol::{hex_encode, ntp2_pack_holographic_frame, ntp2_verify_and_unpack};
 use neuralese_sdk_core::ntp_v02::{
@@ -251,8 +251,20 @@ fn run_verify_all(out_dir: PathBuf) -> Result<(), String> {
     )
     .unwrap_or_default();
     let mcp_ok = mcp_resp.contains("Certified=true");
-    let http_ntp2 = handle_http_request("POST /v2/ntp2-pack HTTP/1.1\r\nHost: 127.0.0.1:17890\r\n\r\n{}");
-    let http_unp = handle_http_request("POST /v2/ntp2-verify-unpack HTTP/1.1\r\nHost: 127.0.0.1:17890\r\n\r\n{}");
+    let config = ProxyConfig { dev_mode: true, dev_ref_keys: true, ..ProxyConfig::default() };
+    let state = ProxyState::new(None);
+    let post = |path: &str, body: &str| {
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:17890\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len(),
+        );
+        handle_http_request_with_state(&request, &config, &state)
+    };
+    let http_ntp2 = post("/v2/ntp2-pack", "{}");
+    let (frame_hex, _) = http_ntp2.split_once("\"frame_hex\":\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .ok_or("NTP/2 pack self-test omitted frame_hex")?;
+    let http_unp = post("/v2/ntp2-verify-unpack", &format!("{{\"frame_hex\":\"{frame_hex}\"}}"));
     let proxy_ok = http_ntp2.contains("\"ntp2_wire_bytes\":52") && http_unp.contains("\"ntp2_verified\":true");
     let sample_frame = ntp2_pack_holographic_frame(&batch[0][..64], 0x2026_1216);
     let f02 = ntp02_pack_frame(
