@@ -10,7 +10,9 @@
 //! is configured, the ephemeral `X25519` handshake is unauthenticated (`auth_mode = 0x00`).
 
 use std::fs;
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::decalogy_ext::mera_isometric_compress_16x;
 use crate::heptalogy_pipeline::sspj_sanitize_vector;
@@ -158,12 +160,93 @@ pub fn compute_transcript_hash(
     sha256(&buf)
 }
 
-/// Loads optional deployment PSK from `NEURALESE_PSK_HEX` env var (empty slice if unset).
+/// Returns `true` iff `NEURALESE_DEV_MODE=1` is explicitly set.
+pub fn is_dev_mode_env() -> bool {
+    matches!(std::env::var("NEURALESE_DEV_MODE").as_deref(), Ok("1"))
+}
+
+/// Loads deployment PSK from `NEURALESE_PSK_HEX` env var.
+/// Fails closed when unset/empty (NTP-04) unless `NEURALESE_DEV_MODE=1`.
 pub fn load_psk_from_env() -> Result<Vec<u8>, String> {
     match std::env::var("NEURALESE_PSK_HEX") {
-        Ok(s) if !s.trim().is_empty() => hex_decode(s.trim()),
-        _ => Ok(Vec::new()),
+        Ok(s) if !s.trim().is_empty() => {
+            let psk = hex_decode(s.trim())?;
+            if psk.is_empty() {
+                return Err("NEURALESE_PSK_HEX decoded to empty PSK".to_string());
+            }
+            Ok(psk)
+        }
+        _ if is_dev_mode_env() => Ok(Vec::new()),
+        _ => Err(
+            "NTP v0.4 requires NEURALESE_PSK_HEX (unauthenticated auth_mode=0x00 refused outside NEURALESE_DEV_MODE=1)"
+                .to_string(),
+        ),
     }
+}
+
+pub(crate) fn atomic_write_private_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let base_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| "invalid counter state file path".to_string())?;
+    let pid = std::process::id();
+
+    let mut attempt = 0u32;
+    let (tmp_path, mut file) = loop {
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let rnd = os_random_32().map(|b| hex_encode(&b[..8])).unwrap_or_else(|_| format!("{attempt:016x}"));
+        let candidate = parent.join(format!(".{base_name}.{pid}.{seq}.{rnd}.tmp"));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = file.set_permissions(fs::Permissions::from_mode(0o600)) {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(e.to_string());
+        }
+    }
+
+    if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.to_string());
+    }
+    drop(file);
+
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(e.to_string());
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
 }
 
 fn derive_phase_commit(vec64: &[f64], commit_key: &[u8; 32]) -> u64 {
@@ -247,7 +330,7 @@ fn derive_session_material(
 }
 
 impl Ntp04Session {
-    /// Deterministic/explicit-key handshake constructor (used by both live proxies and conformance vectors).
+    /// Deterministic/explicit-key handshake constructor (fails closed on empty PSK / `auth_mode=0x00`).
     pub fn from_handshake(
         role: Role,
         my_priv: &[u8; 32],
@@ -257,6 +340,37 @@ impl Ntp04Session {
         basis_descriptor: &[u8],
         psk: &[u8],
     ) -> Result<(Self, HandshakeTranscript), String> {
+        Self::from_handshake_with_policy(
+            role,
+            my_priv,
+            peer_pub,
+            c_nonce,
+            s_nonce,
+            basis_descriptor,
+            psk,
+            false,
+        )
+    }
+
+    /// Explicit-policy handshake constructor. Refuses `auth_mode=0x00` (empty PSK) unless
+    /// `allow_unauthenticated_ephemeral` is explicitly `true` (NTP-04).
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_handshake_with_policy(
+        role: Role,
+        my_priv: &[u8; 32],
+        peer_pub: &[u8; 32],
+        c_nonce: &[u8; 32],
+        s_nonce: &[u8; 32],
+        basis_descriptor: &[u8],
+        psk: &[u8],
+        allow_unauthenticated_ephemeral: bool,
+    ) -> Result<(Self, HandshakeTranscript), String> {
+        if psk.is_empty() && !allow_unauthenticated_ephemeral {
+            return Err(
+                "NTP v0.4 refuses unauthenticated ephemeral handshake (auth_mode=0x00) without explicit allow_unauthenticated_ephemeral / NEURALESE_DEV_MODE=1"
+                    .to_string(),
+            );
+        }
         let my_pub = x25519_public_key(my_priv);
         let (c_pub, s_pub) = match role {
             Role::Client => (my_pub, *peer_pub),
@@ -287,15 +401,42 @@ impl Ntp04Session {
     }
 
     /// Generates fresh OS-random ephemeral keypair and completes server-side handshake response.
+    /// Fails closed on empty PSK / `auth_mode=0x00` (NTP-04).
     pub fn server_accept_client_hello(
         c_pub: &[u8; 32],
         c_nonce: &[u8; 32],
         basis_descriptor: &[u8],
         psk: &[u8],
     ) -> Result<(Self, HandshakeTranscript), String> {
+        Self::server_accept_client_hello_with_policy(c_pub, c_nonce, basis_descriptor, psk, false)
+    }
+
+    /// Explicit-policy server-side handshake accepting `auth_mode=0x00` only when explicitly enabled.
+    pub fn server_accept_client_hello_with_policy(
+        c_pub: &[u8; 32],
+        c_nonce: &[u8; 32],
+        basis_descriptor: &[u8],
+        psk: &[u8],
+        allow_unauthenticated_ephemeral: bool,
+    ) -> Result<(Self, HandshakeTranscript), String> {
+        if psk.is_empty() && !allow_unauthenticated_ephemeral {
+            return Err(
+                "NTP v0.4 refuses unauthenticated ephemeral handshake (auth_mode=0x00) without explicit allow_unauthenticated_ephemeral / NEURALESE_DEV_MODE=1"
+                    .to_string(),
+            );
+        }
         let mut s_priv = os_random_32()?;
         let s_nonce = os_random_32()?;
-        let res = Self::from_handshake(Role::Server, &s_priv, c_pub, c_nonce, &s_nonce, basis_descriptor, psk);
+        let res = Self::from_handshake_with_policy(
+            Role::Server,
+            &s_priv,
+            c_pub,
+            c_nonce,
+            &s_nonce,
+            basis_descriptor,
+            psk,
+            allow_unauthenticated_ephemeral,
+        );
         zeroize_bytes(&mut s_priv);
         res
     }
@@ -483,7 +624,8 @@ impl Ntp04Session {
         })
     }
 
-    /// Atomically persists `(session_id, epoch, send_seq, recv_highest, recv_bitmap)` via temp file + rename.
+    /// Atomically persists `(session_id, epoch, send_seq, recv_highest, recv_bitmap)` via a unique
+    /// `0o600` temp file, `fsync`, atomic `rename`, and best-effort parent directory `fsync` (NTP-05).
     pub fn save_counter_state(&self, path: &Path) -> Result<(), String> {
         let content = format!(
             "{{\"session_id\":{},\"epoch\":{},\"send_seq\":{},\"recv_highest\":{},\"recv_bitmap\":{},\"recv_init\":{}}}\n",
@@ -494,32 +636,50 @@ impl Ntp04Session {
             self.recv_window.bitmap,
             self.recv_window.initialized
         );
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, content.as_bytes()).map_err(|e| e.to_string())?;
-        fs::rename(&tmp, path).map_err(|e| e.to_string())
+        atomic_write_private_file(path, content.as_bytes())
     }
 
     /// Restores monotonic counters/replay window for the matching `session_id` and `epoch`.
     pub fn load_counter_state(&mut self, path: &Path) -> Result<(), String> {
         let txt = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let parse_u64 = |k: &str| -> Option<u64> {
+        let parse_u64 = |k: &str| -> Result<u64, String> {
             let needle = format!("\"{k}\":");
-            let idx = txt.find(&needle)?;
+            let idx = txt.find(&needle).ok_or_else(|| format!("missing {k}"))?;
             let digits: String = txt[idx + needle.len()..]
+                .trim_start()
                 .chars()
                 .take_while(|c| c.is_ascii_digit())
                 .collect();
-            digits.parse::<u64>().ok()
+            if digits.is_empty() {
+                return Err(format!("invalid integer for {k}"));
+            }
+            digits.parse::<u64>().map_err(|e| e.to_string())
         };
-        let sid = parse_u64("session_id").ok_or("missing session_id")? as u16;
-        let ep = parse_u64("epoch").ok_or("missing epoch")? as u16;
+        let parse_bool = |k: &str| -> Result<bool, String> {
+            let needle = format!("\"{k}\":");
+            let idx = txt.find(&needle).ok_or_else(|| format!("missing {k}"))?;
+            let rest = txt[idx + needle.len()..].trim_start();
+            if rest.starts_with("true") {
+                Ok(true)
+            } else if rest.starts_with("false") {
+                Ok(false)
+            } else {
+                Err(format!("invalid bool for {k}"))
+            }
+        };
+        let sid = parse_u64("session_id")? as u16;
+        let ep = parse_u64("epoch")? as u16;
         if sid != self.session_id || ep != self.epoch {
             return Err(format!("State mismatch: file (sid={sid}, ep={ep}) vs active (sid={}, ep={})", self.session_id, self.epoch));
         }
-        self.send_seq = self.send_seq.max(parse_u64("send_seq").ok_or("missing send_seq")?);
-        self.recv_window.highest_seq = parse_u64("recv_highest").ok_or("missing recv_highest")?;
-        self.recv_window.bitmap = parse_u64("recv_bitmap").ok_or("missing recv_bitmap")?;
-        self.recv_window.initialized = txt.contains("\"recv_init\":true");
+        let send_seq = parse_u64("send_seq")?;
+        let recv_highest = parse_u64("recv_highest")?;
+        let recv_bitmap = parse_u64("recv_bitmap")?;
+        let recv_init = parse_bool("recv_init")?;
+        self.send_seq = self.send_seq.max(send_seq);
+        self.recv_window.highest_seq = recv_highest;
+        self.recv_window.bitmap = recv_bitmap;
+        self.recv_window.initialized = recv_init;
         Ok(())
     }
 
@@ -592,7 +752,7 @@ mod tests {
         assert_eq!((u2.epoch, u2.seq), (1, 1));
 
         // Atomic persistence test
-        let tmp = std::env::temp_dir().join("ntp04_state_test.json");
+        let tmp = std::env::temp_dir().join(format!("ntp04_state_test_{}.json", std::process::id()));
         cli.save_counter_state(&tmp).unwrap();
         let (mut cli_reloaded, _) = Ntp04Session::from_handshake(Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
         assert!(cli_reloaded.load_counter_state(&tmp).is_err()); // epoch 0 != 1 rejected!
@@ -602,5 +762,117 @@ mod tests {
         let f_c3 = cli_reloaded.pack_frame(&thought).unwrap();
         assert_eq!(srv.verify_and_unpack(&f_c3).unwrap().seq, 2);
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn test_ntp04_refuses_unauth_ephemeral_by_default() {
+        let (c_nonce, s_nonce, c_priv, s_priv) = ref_keys();
+        let c_pub = x25519_public_key(&c_priv);
+        let s_pub = x25519_public_key(&s_priv);
+
+        let err1 = Ntp04Session::from_handshake(
+            Role::Client,
+            &c_priv,
+            &s_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            &[],
+        )
+        .err()
+        .expect("empty PSK must be refused by default");
+        assert!(err1.contains("auth_mode=0x00"));
+
+        let err2 = Ntp04Session::server_accept_client_hello(&c_pub, &c_nonce, DEFAULT_BASIS_DESCRIPTOR, &[])
+            .err()
+            .expect("server_accept_client_hello must refuse empty PSK by default");
+        assert!(err2.contains("auth_mode=0x00"));
+
+        let (cli_dev, tr_dev) = Ntp04Session::from_handshake_with_policy(
+            Role::Client,
+            &c_priv,
+            &s_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            &[],
+            true,
+        )
+        .expect("explicit dev opt-in must permit auth_mode=0x00");
+        assert_eq!(tr_dev.auth_mode, 0x00);
+        assert_eq!(cli_dev.auth_mode, 0x00);
+    }
+
+    #[test]
+    fn test_ntp04_atomic_0600_counter_state_rejects_replayed_seq1() {
+        let (c_nonce, s_nonce, c_priv, s_priv) = ref_keys();
+        let c_pub = x25519_public_key(&c_priv);
+        let s_pub = x25519_public_key(&s_priv);
+        let psk = b"test-atomic-persist-psk-20261225";
+
+        let dir = std::env::temp_dir().join(format!("ntp04_atomic_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("srv_state.json");
+
+        let (mut cli, _) = Ntp04Session::from_handshake(
+            Role::Client,
+            &c_priv,
+            &s_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            psk,
+        )
+        .unwrap();
+        let (mut srv, _) = Ntp04Session::from_handshake(
+            Role::Server,
+            &s_priv,
+            &c_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            psk,
+        )
+        .unwrap();
+
+        let thought: Vec<f64> = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+        let f1 = cli.pack_frame(&thought).unwrap();
+        let f2 = cli.pack_frame(&thought).unwrap();
+        assert_eq!(srv.verify_and_unpack(&f1).unwrap().seq, 1);
+        srv.save_counter_state(&state_path).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&state_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "counter state file must be mode 0o600, got {mode:o}");
+        }
+        let leftover_tmps: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty(), "temp file must not remain after atomic rename");
+
+        let (mut srv_reloaded, _) = Ntp04Session::from_handshake(
+            Role::Server,
+            &s_priv,
+            &c_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            psk,
+        )
+        .unwrap();
+        srv_reloaded.load_counter_state(&state_path).unwrap();
+
+        let replay_err = srv_reloaded
+            .verify_and_unpack(&f1)
+            .expect_err("reloaded server must reject replayed seq=1");
+        assert!(replay_err.to_lowercase().contains("replay"), "unexpected err: {replay_err}");
+        assert_eq!(srv_reloaded.verify_and_unpack(&f2).unwrap().seq, 2);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
