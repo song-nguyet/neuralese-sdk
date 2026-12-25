@@ -34,9 +34,12 @@ def pick_free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def post_json(url: str, payload: dict) -> tuple[int, dict]:
+def post_json(url: str, payload: dict, headers: dict[str, str] | None = None) -> tuple[int, dict]:
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+    req_headers = {"Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=5.0) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
@@ -96,8 +99,15 @@ def test_live_http_rust_python_handshake(cli: str) -> dict:
     port = pick_free_port()
     base = f"http://127.0.0.1:{port}"
     psk = b"live-loopback-psk-20261223!"
+    proxy_token = os.urandom(16).hex()
+    session_key = "ntp04-conformance-1"
+    auth_headers = {
+        "Authorization": f"Bearer {proxy_token}",
+        "X-Neuralese-Session-Id": session_key,
+    }
     env = os.environ.copy()
     env["NEURALESE_PSK_HEX"] = psk.hex()
+    env["NEURALESE_PROXY_TOKEN"] = proxy_token
     proc = subprocess.Popen([cli, "serve-proxy", f"127.0.0.1:{port}"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         import time
@@ -113,14 +123,18 @@ def test_live_http_rust_python_handshake(cli: str) -> dict:
             raise RuntimeError("proxy failed to start")
         assert "v0.4" in health["ntp_spec"]
 
+        # Unauthenticated handshake MUST be rejected (SSPJ-03)
+        st_unauth, _ = post_json(f"{base}/v2/ntp04-handshake", {"c_pub_hex": "00" * 32, "c_nonce_hex": "11" * 32})
+        assert st_unauth == 401
+
         # Low-order all-zero public key MUST be rejected
-        st_bad, j_bad = post_json(f"{base}/v2/ntp04-handshake", {"c_pub_hex": "00" * 32, "c_nonce_hex": "11" * 32})
+        st_bad, j_bad = post_json(f"{base}/v2/ntp04-handshake", {"c_pub_hex": "00" * 32, "c_nonce_hex": "11" * 32}, headers=auth_headers)
         assert st_bad == 400 and j_bad["handshake_ok"] is False
 
         # Genuine ephemeral X25519 handshake (Python client <-> Rust server)
         c_priv, c_pub = generate_keypair()
         c_nonce = os.urandom(32)
-        st, hs = post_json(f"{base}/v2/ntp04-handshake", {"c_pub_hex": c_pub.hex(), "c_nonce_hex": c_nonce.hex()})
+        st, hs = post_json(f"{base}/v2/ntp04-handshake", {"c_pub_hex": c_pub.hex(), "c_nonce_hex": c_nonce.hex()}, headers=auth_headers)
         assert st == 200 and hs["handshake_ok"] is True and hs["auth_mode"] == "PSK-bound"
 
         s_pub = bytes.fromhex(hs["s_pub_hex"])
@@ -134,39 +148,40 @@ def test_live_http_rust_python_handshake(cli: str) -> dict:
         # C2S Python -> Rust
         thought = [math.sin(0.31 * i) for i in range(64)]
         f_c2s = cli_sess.pack_frame(thought)
-        st_v, j_v = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_c2s.hex()})
+        st_v, j_v = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_c2s.hex()}, headers=auth_headers)
         assert st_v == 200 and j_v["ntp04_verified"] is True and j_v["epoch"] == 0 and j_v["seq"] == 1
 
         # Replay rejected
-        st_r, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_c2s.hex()})
+        st_r, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_c2s.hex()}, headers=auth_headers)
         assert st_r == 400
 
         # S2C Rust -> Python + reflection rejected by Rust server
-        st_p, j_p = post_json(f"{base}/v2/ntp04-pack", {"thought": thought})
+        st_p, j_p = post_json(f"{base}/v2/ntp04-pack", {"thought": thought}, headers=auth_headers)
         assert st_p == 200 and j_p["epoch"] == 0 and j_p["seq"] == 1
         f_s2c = bytes.fromhex(j_p["frame_hex"])
         unp_s2c = cli_sess.verify_and_unpack(f_s2c)
         assert unp_s2c.epoch == 0 and unp_s2c.seq == 1
-        st_ref, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_s2c.hex()})
+        st_ref, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_s2c.hex()}, headers=auth_headers)
         assert st_ref == 400  # reflection attack blocked!
 
         # 1-bit ciphertext tamper rejected
         tampered = bytearray(cli_sess.pack_frame(thought))
         tampered[52] ^= 0x08
-        st_t, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": bytes(tampered).hex()})
+        st_t, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": bytes(tampered).hex()}, headers=auth_headers)
         assert st_t == 400
 
         # Epoch rotation: both advance to epoch 1; old epoch-0 frame rejected; epoch-1 succeeds!
-        st_rot, j_rot = post_json(f"{base}/v2/ntp04-rotate", {})
+        st_rot, j_rot = post_json(f"{base}/v2/ntp04-rotate", {}, headers=auth_headers)
         assert st_rot == 200 and j_rot["epoch"] == 1
         assert cli_sess.rotate() == 1
-        st_old, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_c2s.hex()})
+        st_old, _ = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_c2s.hex()}, headers=auth_headers)
         assert st_old == 400
         f_ep1 = cli_sess.pack_frame(thought)
-        st_ep1, j_ep1 = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_ep1.hex()})
+        st_ep1, j_ep1 = post_json(f"{base}/v2/ntp04-verify-unpack", {"frame_hex": f_ep1.hex()}, headers=auth_headers)
         assert st_ep1 == 200 and j_ep1["epoch"] == 1 and j_ep1["seq"] == 1
 
         return {
+            "unauth_rejected_401": True,
             "live_http_handshake_ok": True,
             "low_order_pubkey_rejected": True,
             "psk_confirm_verified": True,
