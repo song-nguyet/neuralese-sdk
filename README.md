@@ -14,7 +14,7 @@
 <p align="center">
   <b>One Zero-Dependency Native Binary (<code>neuralese-cli</code>) + <code>NTP</code> Frame v0.1/v0.2/v0.3/v0.4 (52B; 76B HMAC-SHA-256-128; 76B ChaCha20-Poly1305 AEAD; 76B ephemeral RFC 7748 X25519 + directional AEAD + epoch ratchet) in Rust + Pure-Python (<code>neuralese_sdk.ntp2/ntp02/ntp03/ntp04/x25519</code>) + Native <code>.safetensors</code> (<code>F32</code>/<code>BF16</code>) Executor + SSPJ Firewall Proxy v1 (<code>127.0.0.1:17890</code>) + JSON-RPC 2.0 <code>stdio</code> MCP Server.</b><br/>
   <a href="https://song-nguyet.github.io/neuralese-sdk/"><b>🚀 Interactive NTP/2 &amp; WebGPU WGSL Playground</b></a> •
-  <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.0.0/Neuralese_SDK_Architecture_v4.0.pdf"><b>📄 Architecture Paper PDF (v4.0)</b></a> •
+  <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.2.0/Neuralese_SDK_Architecture_v4.0.pdf"><b>📄 Architecture Paper PDF (v4.0, in v4.2.0 release)</b></a> •
   <a href="https://github.com/song-nguyet/neuralese-sdk/releases/download/v4.2.0/neuralese_sdk-4.2.0-py3-none-any.whl"><b>🐍 Python Wheel (.whl)</b></a> •
   <a href="https://song-nguyet.github.io/"><b>🌐 13-Repo 3D Hub</b></a>
 </p>
