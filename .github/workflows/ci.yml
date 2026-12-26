@@ -9,8 +9,8 @@ jobs:
   verify-rust-and-python-sdk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Run 10-Layer Decalogy Rust Core, Safetensors & Native MCP Unit Tests
         run: cargo test --release
       - name: Verify Unified CLI Pipeline & Python Bridge
@@ -22,12 +22,71 @@ jobs:
           pip install --quiet numpy
           python3 tests/test_ntp04_x25519_conformance.py
           PYTHONPATH=python python3 -c "import numpy as np; from neuralese_sdk import OllamaSafetensorsHeptalogyBridge; b = OllamaSafetensorsHeptalogyBridge(); r = b.audit_tensor(np.random.randn(32, 128).astype(np.float32), 64); d = r['decalogy_10layer_audit']; assert d['layer3_axiom_shark_rmt']['rmt_bbp_clean'] and d['layer10_category_topos_kan']['heyting_violations'] == 0 and d['layer9_ads_cft_mera']['isometric_mera_compression_x'] == 16.0"
+      - name: Enforce committed telemetry drift gate
+        run: |
+          python3 - <<'PY'
+          import json, math, subprocess, sys
+          from pathlib import Path
+          VOLATILE = {'runtime_ms', 'wall_clock_ms', 'elapsed_ms', 'runtime_seconds', 'generated_at'}
+          REL_TOL = 1e-4
+          ABS_TOL = 1e-6
+          def clean(x):
+              if isinstance(x, dict):
+                  return {k: clean(v) for k, v in x.items() if k not in VOLATILE}
+              if isinstance(x, list):
+                  return [clean(v) for v in x]
+              return x
+          def diffs(a, b, path=''):
+              out = []
+              if isinstance(a, bool) or isinstance(b, bool):
+                  if a is not b:
+                      out.append((path, a, b))
+                  return out
+              if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+                  if not math.isclose(float(a), float(b), rel_tol=REL_TOL, abs_tol=ABS_TOL):
+                      out.append((path, a, b))
+                  return out
+              if isinstance(a, dict) and isinstance(b, dict):
+                  if a.keys() != b.keys():
+                      out.append((path, f'keys={sorted(a.keys())}', f'keys={sorted(b.keys())}'))
+                  for k in sorted(set(a) & set(b)):
+                      out.extend(diffs(a[k], b[k], f'{path}/{k}'))
+                  return out
+              if isinstance(a, list) and isinstance(b, list):
+                  if len(a) != len(b):
+                      out.append((path, f'len={len(a)}', f'len={len(b)}'))
+                  for i, (x, y) in enumerate(zip(a, b)):
+                      out.extend(diffs(x, y, f'{path}[{i}]'))
+                  return out
+              if a != b:
+                  out.append((path, a, b))
+              return out
+          drift = []
+          for path in sorted(Path('artifacts').rglob('*.json')):
+              try:
+                  committed = json.loads(subprocess.check_output(['git', 'show', f'HEAD:{path.as_posix()}'], text=True))
+              except subprocess.CalledProcessError:
+                  print('WARN untracked artifact', path)
+                  continue
+              current = json.loads(path.read_text())
+              ds = diffs(clean(committed), clean(current))
+              if ds:
+                  drift.append((str(path), ds))
+          if drift:
+              print('Telemetry drift detected beyond timing fields and float tolerance:')
+              for item, ds in drift:
+                  print(' -', item)
+                  for p, a, b in ds[:20]:
+                      print('   ', p, '| committed:', repr(a), '| current:', repr(b))
+              sys.exit(1)
+          print('Telemetry artifacts match committed values (timing fields ignored; rel_tol=1e-4, abs_tol=1e-6).')
+          PY
 
   build-python-package:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Build sdist and wheel, then check metadata
