@@ -9,8 +9,8 @@ jobs:
   verify-rust-and-python-sdk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Run 10-Layer Decalogy Rust Core, Safetensors & Native MCP Unit Tests
         run: cargo test --release
       - name: Verify Unified CLI Pipeline & Python Bridge
@@ -22,12 +22,41 @@ jobs:
           pip install --quiet numpy
           python3 tests/test_ntp04_x25519_conformance.py
           PYTHONPATH=python python3 -c "import numpy as np; from neuralese_sdk import OllamaSafetensorsHeptalogyBridge; b = OllamaSafetensorsHeptalogyBridge(); r = b.audit_tensor(np.random.randn(32, 128).astype(np.float32), 64); d = r['decalogy_10layer_audit']; assert d['layer3_axiom_shark_rmt']['rmt_bbp_clean'] and d['layer10_category_topos_kan']['heyting_violations'] == 0 and d['layer9_ads_cft_mera']['isometric_mera_compression_x'] == 16.0"
+      - name: Enforce committed telemetry drift gate
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          VOLATILE = {'runtime_ms', 'wall_clock_ms', 'elapsed_ms', 'runtime_seconds', 'generated_at'}
+          def clean(x):
+              if isinstance(x, dict):
+                  return {k: clean(v) for k, v in x.items() if k not in VOLATILE}
+              if isinstance(x, list):
+                  return [clean(v) for v in x]
+              return x
+          drift = []
+          for path in sorted(Path('artifacts').rglob('*.json')):
+              try:
+                  committed = json.loads(subprocess.check_output(['git', 'show', f'HEAD:{path.as_posix()}'], text=True))
+              except subprocess.CalledProcessError:
+                  print('WARN untracked artifact', path)
+                  continue
+              current = json.loads(path.read_text())
+              if clean(committed) != clean(current):
+                  drift.append(str(path))
+          if drift:
+              print('Telemetry drift detected (timing fields ignored):')
+              for item in drift:
+                  print(' -', item)
+              sys.exit(1)
+          print('Telemetry artifacts match committed values (timing fields ignored).')
+          PY
 
   build-python-package:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
       - name: Build sdist and wheel, then check metadata
