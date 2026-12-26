@@ -1,0 +1,1836 @@
+{
+  "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+  "corpus_version": "2026-12-26-v1",
+  "handshakes": {
+    "bench_nopsk": {
+      "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+      "c_nonce_hex": "5555555555555555555555555555555555555555555555555555555555555555",
+      "client_priv_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "psk_hex": "",
+      "s_nonce_hex": "6666666666666666666666666666666666666666666666666666666666666666",
+      "server_priv_hex": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"
+    },
+    "bench_psk": {
+      "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+      "c_nonce_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "client_priv_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "psk_hex": "4e545076302e342d42656e63682d50534b",
+      "s_nonce_hex": "2222222222222222222222222222222222222222222222222222222222222222",
+      "server_priv_hex": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"
+    },
+    "other_psk": {
+      "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+      "c_nonce_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+      "client_priv_hex": "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",
+      "psk_hex": "4e545076302e342d4f746865722d50534b",
+      "s_nonce_hex": "4444444444444444444444444444444444444444444444444444444444444444",
+      "server_priv_hex": "5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb"
+    }
+  },
+  "schema": "neuralese.ntp-interop.vectors.v1",
+  "status": "draft_corpus_not_frozen_no_claim",
+  "thoughts": {
+    "cos023": [
+      1.0,
+      0.9736663950053749,
+      0.8960524975255253,
+      0.7712460149971065,
+      0.6058201566434628,
+      0.40848744088415717,
+      0.18964083129783424,
+      -0.03919363177298771,
+      -0.2659638756089804,
+      -0.4787265441587202,
+      -0.6662760212798244,
+      -0.8187345992773818,
+      -0.9280727102093328,
+      -0.988531820827396,
+      -0.9969277184568869,
+      -0.9528182145943047,
+      -0.8585264337421017,
+      -0.7190184609226811,
+      -0.5416417918356978,
+      -0.33573836075915076,
+      -0.112152526935054,
+      0.11734006757595546,
+      0.3406526881077901,
+      0.5460240819816483,
+      0.7226379108705923,
+      0.8611924171615208,
+      0.954390321576654,
+      0.9973231505136012,
+      0.9877297516553079,
+      0.9261153825539545,
+      0.8157251001253568,
+      0.6623728525549553,
+      0.47413527486786244,
+      0.2609263150959929,
+      0.033975094295242265,
+      -0.19476549993116135,
+      -0.41324833867402916,
+      -0.6099665403862415,
+      -0.7745595062295166,
+      -0.8983585839090317,
+      -0.974843621404164,
+      -0.9999863651841218,
+      -0.9724626170825404,
+      -0.8937219761203768,
+      -0.7679114921698734,
+      -0.601657252408102,
+      -0.40371540379219634,
+      -0.18451099122887207,
+      0.04441110045482794,
+      0.27099418338501985,
+      0.4833047587530059,
+      0.670161020902945,
+      0.8217217718383782,
+      0.9300047296636605,
+      0.9893069331007505,
+      0.9965051005484024,
+      0.9512201246101124,
+      0.8558370386229806,
+      0.7153794036061152,
+      0.5372447313175408,
+      0.33081487794904696,
+      0.10696192793604244,
+      -0.12252440839642297,
+      -0.34555772598306705
+    ],
+    "sin019": [
+      0.0,
+      0.18885889497650057,
+      0.3709204694129827,
+      0.5396320487339693,
+      0.6889214451105513,
+      0.8134155047893737,
+      0.9086334961158833,
+      0.9711483779210446,
+      0.998710143975583,
+      0.990326804156158,
+      0.9463000876874145,
+      0.8682145834456126,
+      0.7588807081809218,
+      0.6222335553193046,
+      0.4631912649303452,
+      0.2874780123425444,
+      0.10141798631660187,
+      -0.0882922281826076,
+      -0.274824670323124,
+      -0.45146575216142315,
+      -0.6118578909427189,
+      -0.7502283282299189,
+      -0.8615969003107405,
+      -0.941955281908201,
+      -0.9884112519391306,
+      -0.999292788975378,
+      -0.9742082498528091,
+      -0.914060465507907,
+      -0.821014246711247,
+      -0.6984184692162136,
+      -0.5506855425976376,
+      -0.38313260088125134,
+      -0.2017901307561289,
+      -0.013184925133521251,
+      0.175894826114484,
+      0.35864385349280037,
+      0.5284847399429308,
+      0.6793046521448148,
+      0.8056753507392133,
+      0.9030485609661848,
+      0.9679196720314863,
+      0.9979538734102932,
+      0.992070188249698,
+      0.9504803793792889,
+      0.8746813276429652,
+      0.7674011568674872,
+      0.6325010445125663,
+      0.47483625198738716,
+      0.30008137636508325,
+      0.11452611295327708,
+      -0.0751511204618093,
+      -0.2621235500878869,
+      -0.43966175215875003,
+      -0.6013758551900559,
+      -0.7414455212290604,
+      -0.8548294287212828,
+      -0.9374467173852933,
+      -0.9863238646169981,
+      -0.9997017071169574,
+      -0.9770987558686361,
+      -0.9193285256646757,
+      -0.8284702554650194,
+      -0.7077940734059962,
+      -0.5616432998861642
+    ],
+    "sparse_short": [
+      0.5,
+      -0.25,
+      1.0,
+      0.0,
+      2.0,
+      -1.5,
+      0.125,
+      -0.0625
+    ],
+    "zeros64": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  },
+  "vectors": [
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "version": 2,
+          "zk_phase_tag": 8093567507581456819
+        }
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a5edc6025d9b2f622",
+      "id": "v01_cos023_seq1",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "thought": "cos023",
+      "version": "v0.1"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.3356963396072388,
+            -1.1740117073059082,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "version": 2,
+          "zk_phase_tag": 7831756747251083519
+        }
+      },
+      "frame_hex": "4e545032021f400004000400ff682b6744fdaf6cff033e37d902000019f8aa3f044696bf193cfe3bccccf93a8a71098b30d00d6d",
+      "id": "v01_sin019",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "thought": "sin019",
+      "version": "v0.1"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.0252494812011719,
+            0.0,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "version": 2,
+          "zk_phase_tag": 13158299319064406355
+        }
+      },
+      "frame_hex": "4e545032021f400004000400532919d983ab9bb6ff033e37d9020000603b833f00000000193cfe3bccccf93afd24830c28ca5db5",
+      "id": "v01_short_input",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "thought": "sparse_short",
+      "version": "v0.1"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            0.0,
+            0.0,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "version": 2,
+          "zk_phase_tag": 2234384570131686029
+        }
+      },
+      "frame_hex": "4e545032021f4000040004008d2250a2ed20021fff033e37d90200000000000000000000193cfe3bccccf93a8d2d5a46935a8040",
+      "id": "v01_zeros",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "thought": "zeros64",
+      "version": "v0.1"
+    },
+    {
+      "category": "bad_length",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a5edc6025d9b2f6",
+      "id": "v01_truncated_51",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "bad_length",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a5edc6025d9b2f62200",
+      "id": "v01_oversized_53",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "bad_magic",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4f545032021f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a5edc6025d9b2f622",
+      "id": "v01_bad_magic",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "bad_version",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e5450327f1f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a5edc6025d9b2f622",
+      "id": "v01_bad_version",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d90200008135993fd95dbbbe193cfe3bccccf93a5edc6025d9b2f622",
+      "id": "v01_tamper_payload",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a5edc6025d9b2f623",
+      "id": "v01_tamper_tag",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "wrong_key_or_auth",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a5edc6025d9b2f622",
+      "id": "v01_wrong_key",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeee"
+      },
+      "thought": "cos023",
+      "version": "v0.1"
+    },
+    {
+      "category": "nonfinite",
+      "expect": {
+        "accepted": false
+      },
+      "id": "v01_nonfinite_pack",
+      "operation": "reject_pack",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "thought": "cos023",
+      "thought_override": {
+        "index": 0,
+        "value": "nan"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "reserved_flag",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032029f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93aafcf6685aecaf5a2",
+      "id": "v01_reserved_flag_signed",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "missing_mera",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021b400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93aa884c751335520f3",
+      "id": "v01_missing_mera_signed",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff073e37d90200008135983fd95dbbbe193cfe3bccccf93a30d36665898df9a2",
+      "id": "v01_reserved_witness_signed",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff03214ed90200008135983fd95dbbbe193cfe3bccccf93a5e94c72629b92123",
+      "id": "v01_chsh_policy_signed",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d80200008135983fd95dbbbe193cfe3bccccf93aadb21d42333c8779",
+      "id": "v01_heyting_policy_signed",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "nonfinite",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d90200000000c07fd95dbbbe193cfe3bccccf93a04905c16f79a0eeb",
+      "id": "v01_nan_payload_signed",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032021f200004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93aeec9b126d1f31c23",
+      "id": "v01_wrong_dim_signed",
+      "operation": "verify",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "version": "v0.1"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 1074037794408038610,
+          "seq_nonce": 1,
+          "version": 3
+        }
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ac",
+      "id": "v02_cos023_seq1",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "thought": "cos023",
+      "version": "v0.2"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.3356963396072388,
+            -1.1740117073059082,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 11528027207284365060,
+          "seq_nonce": 2,
+          "version": 3
+        }
+      },
+      "frame_hex": "4e545032031f0100400004000200000000000000b60c95c8695b2746041739bbaac7fb9fff033e37d902000019f8aa3f044696bf193cfe3bccccf93af98092470f07ce8aedfffecbc8c729b3",
+      "id": "v02_sin019_seq2",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "thought": "sin019",
+      "version": "v0.2"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.0252494812011719,
+            0.0,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 1162854455590962351,
+          "seq_nonce": 3,
+          "version": 3
+        }
+      },
+      "frame_hex": "4e545032031f0100400004000300000000000000b60c95c8695b2746afc4fa5ef7492310ff033e37d9020000603b833f00000000193cfe3bccccf93a2fa643496b7daed377fb44190a67a6b2",
+      "id": "v02_short_input_seq3",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "thought": "sparse_short",
+      "version": "v0.2"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 1074037794408038610,
+          "seq_nonce": 281474976710655,
+          "version": 3
+        }
+      },
+      "frame_hex": "4e545032031f010040000400ffffffffffff0000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93ae401bdb0976aede2b2bf9961b17fd370",
+      "id": "v02_max_seq_48bit",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "thought": "cos023",
+      "version": "v0.2"
+    },
+    {
+      "category": "bad_length",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2",
+      "id": "v02_truncated_75",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "bad_length",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ac00",
+      "id": "v02_oversized_77",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "bad_magic",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4f545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ac",
+      "id": "v02_bad_magic",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "bad_version",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e5450327f1f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ac",
+      "id": "v02_bad_version",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20008fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ac",
+      "id": "v02_tamper_header",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008134983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ac",
+      "id": "v02_tamper_payload",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ad",
+      "id": "v02_tamper_tag",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "wrong_key_or_auth",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f6300400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93ad910217764c31e005df99fff9f3f283f",
+      "id": "v02_wrong_kid_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "wrong_key_or_auth",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000400000000000000892b467ac0a62a74d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93ad9c8eb0fb1ad643dc154da090a3210b4",
+      "id": "v02_wrong_basis",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "wrong_key_or_auth",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000500000000000000b60c95c8695b27463a97a7d7798d68e3ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a6171a9b913fddde19493e27eefc6233f",
+      "id": "v02_wrong_key_frame",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "nonfinite",
+      "expect": {
+        "accepted": false
+      },
+      "id": "v02_nonfinite_pack",
+      "operation": "reject_pack",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1,
+        "seq_nonce": 1
+      },
+      "thought": "cos023",
+      "thought_override": {
+        "index": 1,
+        "value": "inf"
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "reserved_flag",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032039f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93ab711fe4f3d5548f6feb67871c9b9b517",
+      "id": "v02_reserved_flag_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "missing_mera",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031b0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a14eacf98d8eee3617a466aeef6792067",
+      "id": "v02_missing_mera_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff073e37d90200008135983fd95dbbbe193cfe3bccccf93a0fac4d62602f277147c0754361957441",
+      "id": "v02_reserved_witness_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff03214ed90200008135983fd95dbbbe193cfe3bccccf93a45bbca55bcb894fec04b19694e7c8e5c",
+      "id": "v02_chsh_policy_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d80200008135983fd95dbbbe193cfe3bccccf93a9b8f7f1430d0761d454c1a54cbca1fee",
+      "id": "v02_heyting_policy_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "nonfinite",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200000000c07fd95dbbbe193cfe3bccccf93a318ff914a27cd0b8faeb5fd8dce0a856",
+      "id": "v02_nan_payload_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032031f0100400004000000000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a7338b278d877c5e0859c8bae997ae08b",
+      "id": "v02_zero_seq_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "replay",
+      "expect": {
+        "accepted": false,
+        "setup_accepted": true
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ac",
+      "id": "v02_replay_seq1",
+      "operation": "replay",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "version": "v0.2"
+    },
+    {
+      "category": "replay",
+      "expect": {
+        "accepted": false,
+        "setup_accepted": true
+      },
+      "frame_hex": "4e545032031f0100400004000100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a28f7ab91ce3ef6b910c089c7558de2ac",
+      "id": "v02_out_of_window",
+      "operation": "out_of_window",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1
+      },
+      "setup_frame_hex": "4e545032031f0100400004004100000000000000b60c95c8695b2746d20009fbaebfe70eff033e37d90200008135983fd95dbbbe193cfe3bccccf93a1ea307445e16e688c471aa44aeb4e7e0",
+      "version": "v0.2"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 3770816405782105056,
+          "seq_nonce": 1,
+          "version": 4
+        }
+      },
+      "frame_hex": "4e545032041f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a0",
+      "id": "v03_cos023_seq1",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "thought": "cos023",
+      "version": "v0.3"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.3356963396072388,
+            -1.1740117073059082,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 15117357179821835932,
+          "seq_nonce": 2,
+          "version": 4
+        }
+      },
+      "frame_hex": "4e545032041f0100400004000200000000000000b60c95c8695b27469c46fb8542a4cbd1ff033e37d90200002fe04ed5180163d97bb50aa10f6092c864f77d8bb931e71107a0160c0c266038",
+      "id": "v03_sin019_seq2",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "thought": "sin019",
+      "version": "v0.3"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.0252494812011719,
+            0.0,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 1523279324956098711,
+          "seq_nonce": 3,
+          "version": 4
+        }
+      },
+      "frame_hex": "4e545032041f0100400004000300000000000000b60c95c8695b27469780b4b179c62315ff033e37d902000030d88df6018718b937b046d969b9581cf62463ff503312f89f7f372912ea7f26",
+      "id": "v03_short_input_seq3",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "thought": "sparse_short",
+      "version": "v0.3"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 3770816405782105056,
+          "seq_nonce": 1099511627783,
+          "version": 4
+        }
+      },
+      "frame_hex": "4e545032041f0100400004000700000000010000b60c95c8695b2746e08bdbdb8aa15434ff033e37d9020000f147d2509f142885cfddbfcab716e2a010ee9c4d9f24a5512b9f277d656add04",
+      "id": "v03_large_seq",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "thought": "cos023",
+      "version": "v0.3"
+    },
+    {
+      "category": "bad_length",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313",
+      "id": "v03_truncated_75",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "bad_length",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a000",
+      "id": "v03_oversized_77",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "bad_magic",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4f545032041f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a0",
+      "id": "v03_bad_magic",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "bad_version",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e5450327f1f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a0",
+      "id": "v03_bad_version",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000100000000000000b60c95c8695b2746e08bdadb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a0",
+      "id": "v03_tamper_header",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d24aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a0",
+      "id": "v03_tamper_ciphertext",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a1",
+      "id": "v03_tamper_tag",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "wrong_key_or_auth",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f6300400004000200000000000000b60c95c8695b2746b30c159ef720e933ff033e37d90200006a4ec20d8df29044e420168ae5147505b566286b1f58ef0e327fb3cc9d7b6938",
+      "id": "v03_wrong_kid",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "wrong_key_or_auth",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000300000000000000892b467ac0a62a74c9ecc955e8863d0aff033e37d9020000c85070c0f3fd83f849d7a7211b1589c3a41896b4f131ac17bf43e585709742c2",
+      "id": "v03_wrong_basis",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "wrong_key_or_auth",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000400000000000000b60c95c8695b2746ce68fcd7eca24fc7ff033e37d902000049299bea9a3587deaf0d501a8dc3ff02aa8cddc9c33f960a65153ae2587fc256",
+      "id": "v03_wrong_ikm",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "reserved_flag",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032049f0100400004000500000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000096b0f08ca3899ff49fe9155b043e4e0b921c4fdb359e07264d640765d74528f7",
+      "id": "v03_reserved_flag_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "missing_mera",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041b0100400004000600000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d9020000bbbde07ec2e207bb1589cc8ef1fa5217e44fcde436331750d5c5af6fb7af3aa7",
+      "id": "v03_missing_mera_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000000000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000085307dc50986b1e8d6d5dcebf0feb3a207a37b93750a305030c051cde61b7316",
+      "id": "v03_zero_seq_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000700000000000000b60c95c8695b2746e08bdbdb8aa15434ff073e37d9020000ddba3d95cad32ac42c1facd9ddbb977fced4122597d8b5152206d5bc288edc5f",
+      "id": "v03_reserved_witness_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000800000000000000b60c95c8695b2746e08bdbdb8aa15434ff03214ed90200004d7b9c433d05a52641ef1b9b03fc21c2d84c7638e7b894e6d719e07473439f77",
+      "id": "v03_chsh_policy_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "policy",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000900000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d802000040206a53777104c81b39d2d6562f553638bd7daf77170ddb78d74440334e4ef3",
+      "id": "v03_heyting_policy_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "nonfinite",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032041f0100400004000a00000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d90200008b20a68981d134505cbb903820b55a443bbc2962c7953b4052d7291aac605f47",
+      "id": "v03_nan_payload_signed",
+      "operation": "verify",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "nonfinite",
+      "expect": {
+        "accepted": false
+      },
+      "id": "v03_nonfinite_pack",
+      "operation": "reject_pack",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1,
+        "seq_nonce": 1
+      },
+      "thought": "cos023",
+      "thought_override": {
+        "index": 2,
+        "value": "nan"
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "replay",
+      "expect": {
+        "accepted": false,
+        "setup_accepted": true
+      },
+      "frame_hex": "4e545032041f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a0",
+      "id": "v03_replay_seq1",
+      "operation": "replay",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "version": "v0.3"
+    },
+    {
+      "category": "replay",
+      "expect": {
+        "accepted": false,
+        "setup_accepted": true
+      },
+      "frame_hex": "4e545032041f0100400004000100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000051d34aae74101de7740e2ab8f62e52356fc3bf54cf1026f694cf410e8ee313a0",
+      "id": "v03_out_of_window",
+      "operation": "out_of_window",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1
+      },
+      "setup_frame_hex": "4e545032041f0100400004004100000000000000b60c95c8695b2746e08bdbdb8aa15434ff033e37d902000040fcd896ee1c07d276d375155bbf9744df34c33c1f1fc7502b440f9f04bda8ec",
+      "version": "v0.3"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "epoch": 0,
+          "flags": 31,
+          "heyting_triples": 729,
+          "phase_commit": 13867511566325892879,
+          "seq": 1,
+          "session_id": 50850,
+          "version": 5
+        }
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_cos023_epoch0_seq1",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "thought": "cos023",
+      "version": "v0.4"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.3356963396072388,
+            -1.1740117073059082,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "epoch": 0,
+          "flags": 31,
+          "heyting_triples": 729,
+          "phase_commit": 18419418258416751552,
+          "seq": 2,
+          "session_id": 50850,
+          "version": 5
+        }
+      },
+      "frame_hex": "4e545032051fa2c6400004000200000000000000b60c95c8695b2746c05346d650eb9effff033e37d9020000efe01e0569b56890d7822f330c76813abdb6fe57899d065c6a8c821a3e3a20ac",
+      "id": "v04_sin019_seq2",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "thought": "sin019",
+      "version": "v0.4"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "handshake": {
+          "auth_mode": 1,
+          "basis_id": 5055109616641576118,
+          "c_confirm_hex": "ccc4c4b576b106d8103412c58079a33b4a29df25b1ce728cb65d0bcacdbac5c2",
+          "c_pub_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+          "s_confirm_hex": "ebaaf5d14b5433cc38c4c429f8470405accbf2e8ee70fe80998b5511758d9fa7",
+          "s_pub_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+          "session_id": 50850,
+          "transcript_hash_hex": "49eb02e4ad9409e9b5220bdb2cbb3b3b8e24ef6ff02cb8a88638da457ee41a8b"
+        }
+      },
+      "id": "v04_handshake_bench_psk",
+      "operation": "handshake",
+      "params": {
+        "handshake_id": "bench_psk"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "handshake": {
+          "auth_mode": 0,
+          "basis_id": 5055109616641576118,
+          "c_confirm_hex": "0b88d4271e9b37e7e8099a34d1df4cc980daf756397bc5b176e9e04657925fd9",
+          "c_pub_hex": "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a",
+          "s_confirm_hex": "ee70922a974a812ff662843a0f7fdb2e5ddc472ce2d59239ad710dd6aebb03d4",
+          "s_pub_hex": "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f",
+          "session_id": 4575,
+          "transcript_hash_hex": "d1dec6e2c237b1914bbbbfaf6cece6d0f7053f15a3a6d2fcccb20dbe42b7beb8"
+        }
+      },
+      "id": "v04_handshake_bench_nopsk",
+      "operation": "handshake",
+      "params": {
+        "handshake_id": "bench_nopsk"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "epochs": [
+          0,
+          1
+        ],
+        "final_frame_hex": "4e545032051fa2c6400004000100000000000100b60c95c8695b2746057e8f6029e17a36ff033e37d9020000f9538b305ffbea6211429849d50d030c286e86a2860668d4a190643718d5c481",
+        "final_unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "epoch": 1,
+          "flags": 31,
+          "heyting_triples": 729,
+          "phase_commit": 3925697593036733957,
+          "seq": 1,
+          "session_id": 50850,
+          "version": 5
+        },
+        "seqs": [
+          1,
+          1
+        ]
+      },
+      "id": "v04_pack_verify_rotate",
+      "operation": "pack_verify_rotate",
+      "params": {
+        "handshake_id": "bench_psk"
+      },
+      "thought": "cos023",
+      "version": "v0.4"
+    },
+    {
+      "category": "persistence",
+      "expect": {
+        "accepted": true,
+        "second_frame_hex": "4e545032051fa2c6400004000200000000000000b60c95c8695b2746c05346d650eb9effff033e37d9020000efe01e0569b56890d7822f330c76813abdb6fe57899d065c6a8c821a3e3a20ac",
+        "seqs": [
+          1,
+          2
+        ]
+      },
+      "id": "v04_persist_reload",
+      "operation": "persist_reload",
+      "params": {
+        "handshake_id": "bench_psk"
+      },
+      "thought": "sin019",
+      "version": "v0.4"
+    },
+    {
+      "category": "bad_length",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a3",
+      "id": "v04_truncated_75",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "bad_length",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c00",
+      "id": "v04_oversized_77",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "bad_magic",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4f545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_bad_magic",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "bad_version",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e5450327f1fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_bad_version",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "reserved_flag",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032059fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_reserved_flag",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "missing_mera",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032051ba2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_missing_mera",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc778dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_tamper_header",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1ced6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_tamper_ciphertext",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "tamper",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32d",
+      "id": "v04_tamper_tag",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "reflection",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_reflection",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "client"
+      },
+      "thought": "cos023",
+      "version": "v0.4"
+    },
+    {
+      "category": "wrong_key_or_auth",
+      "expect": {
+        "accepted": false
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_wrong_session",
+      "operation": "verify",
+      "params": {
+        "handshake_id": "other_psk",
+        "role": "server"
+      },
+      "thought": "cos023",
+      "version": "v0.4"
+    },
+    {
+      "category": "replay",
+      "expect": {
+        "accepted": false,
+        "setup_accepted": true
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_replay_seq1",
+      "operation": "replay",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "epoch",
+      "expect": {
+        "accepted": false,
+        "new_epoch": 1,
+        "setup_accepted": true
+      },
+      "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+      "id": "v04_rotate_old_epoch",
+      "operation": "rotate_old_epoch",
+      "params": {
+        "handshake_id": "bench_psk",
+        "role": "server"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "low_order",
+      "expect": {
+        "accepted": false
+      },
+      "id": "v04_low_order_handshake",
+      "operation": "low_order_handshake",
+      "params": {
+        "handshake_id": "bench_psk"
+      },
+      "version": "v0.4"
+    },
+    {
+      "category": "nonfinite",
+      "expect": {
+        "accepted": false
+      },
+      "id": "v04_nonfinite_pack",
+      "operation": "reject_pack",
+      "params": {
+        "handshake_id": "bench_psk"
+      },
+      "thought": "cos023",
+      "thought_override": {
+        "index": 0,
+        "value": "nan"
+      },
+      "version": "v0.4"
+    }
+  ]
+}
