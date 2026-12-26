@@ -173,45 +173,31 @@ impl ReplayState {
 
     fn load(path: &Path) -> Result<Self, String> {
         let txt = fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let parse_u64 = |k: &str| -> Result<u64, String> {
-            let needle = format!("\"{k}\":");
-            let idx = txt.find(&needle).ok_or_else(|| format!("missing {k}"))?;
-            let digits: String = txt[idx + needle.len()..]
-                .trim_start()
-                .chars()
-                .take_while(|c| c.is_ascii_digit())
-                .collect();
-            if digits.is_empty() {
-                return Err(format!("invalid integer for {k}"));
-            }
-            digits.parse::<u64>().map_err(|e| e.to_string())
+        let obj = parse_json_object(&txt)?;
+        let req_u64 = |k: &str| -> Result<u64, String> {
+            json_opt_u64(&obj, k)?.ok_or_else(|| format!("missing {k}"))
         };
-        let parse_bool = |k: &str| -> Result<bool, String> {
-            let needle = format!("\"{k}\":");
-            let idx = txt.find(&needle).ok_or_else(|| format!("missing {k}"))?;
-            let rest = txt[idx + needle.len()..].trim_start();
-            if rest.starts_with("true") {
-                Ok(true)
-            } else if rest.starts_with("false") {
-                Ok(false)
-            } else {
-                Err(format!("invalid bool for {k}"))
+        let req_bool = |k: &str| -> Result<bool, String> {
+            match obj.get(k) {
+                Some(JsonValue::Bool(b)) => Ok(*b),
+                Some(_) => Err(format!("invalid bool for {k}")),
+                None => Err(format!("missing {k}")),
             }
         };
         let mut v02_window = Ntp02ReplayWindow::new();
-        v02_window.highest_seq = parse_u64("v02_recv_highest")?;
-        v02_window.bitmap = parse_u64("v02_recv_bitmap")?;
-        v02_window.initialized = parse_bool("v02_recv_init")?;
+        v02_window.highest_seq = req_u64("v02_recv_highest")?;
+        v02_window.bitmap = req_u64("v02_recv_bitmap")?;
+        v02_window.initialized = req_bool("v02_recv_init")?;
 
         let mut v03_window = Ntp02ReplayWindow::new();
-        v03_window.highest_seq = parse_u64("v03_recv_highest")?;
-        v03_window.bitmap = parse_u64("v03_recv_bitmap")?;
-        v03_window.initialized = parse_bool("v03_recv_init")?;
+        v03_window.highest_seq = req_u64("v03_recv_highest")?;
+        v03_window.bitmap = req_u64("v03_recv_bitmap")?;
+        v03_window.initialized = req_bool("v03_recv_init")?;
 
         Ok(Self {
-            v02_send_seq: parse_u64("v02_send_seq")?,
+            v02_send_seq: req_u64("v02_send_seq")?,
             v02_window,
-            v03_send_seq: parse_u64("v03_send_seq")?,
+            v03_send_seq: req_u64("v03_send_seq")?,
             v03_window,
         })
     }
@@ -820,12 +806,17 @@ fn format_trace_jsonl_line(e: &AuditEvent) -> String {
         None => "null".to_string(),
     };
     let trace_id = format!("tr_{:016x}{:016x}", e.ts_unix_ms as u64, e.seq);
+    let latency_ms = if e.latency_ms.is_finite() && e.latency_ms >= 0.0 {
+        e.latency_ms
+    } else {
+        0.0
+    };
     format!(
         "{{\"approval_status\":\"not_required\",\"budget_remaining_usd\":0.0,\"component\":\"{}\",\"cost_usd\":0.0,\"firewall_decision\":\"{}\",\"kill_switch_active\":{},\"latency_ms\":{:.3},\"metadata\":{{\"detail\":\"{}\",\"endpoint\":\"{}\",\"http_status\":{},\"seq\":{},\"ts_unix_ms\":{},\"verdict\":\"{}\",\"wire_bytes\":{}}},\"model_id\":null,\"route_reason\":\"{}\",\"schema_version\":\"{TRACE_SCHEMA_VERSION}\",\"sensitive\":false,\"status\":\"{}\",\"tier\":{tier_json},\"tokens_in\":0,\"tokens_out\":0,\"trace_id\":\"{trace_id}\",\"ts\":\"{}\"}}",
         e.component,
         e.firewall_decision,
         e.kill_switch_active,
-        e.latency_ms,
+        latency_ms,
         json_escape(&e.detail),
         json_escape(&e.endpoint),
         e.http_status,
@@ -841,6 +832,11 @@ fn format_trace_jsonl_line(e: &AuditEvent) -> String {
 
 fn format_legacy_audit_event_json(e: &AuditEvent) -> String {
     let trace_id = format!("tr_{:016x}{:016x}", e.ts_unix_ms as u64, e.seq);
+    let latency_ms = if e.latency_ms.is_finite() && e.latency_ms >= 0.0 {
+        e.latency_ms
+    } else {
+        0.0
+    };
     format!(
         "{{\"seq\":{},\"ts_unix_ms\":{},\"ts\":\"{}\",\"trace_id\":\"{trace_id}\",\"schema_version\":\"{TRACE_SCHEMA_VERSION}\",\"component\":\"{}\",\"endpoint\":\"{}\",\"verdict\":\"{}\",\"firewall_decision\":\"{}\",\"kill_switch_active\":{},\"status\":\"{}\",\"http_status\":{},\"latency_ms\":{:.3},\"wire_bytes\":{},\"detail\":\"{}\"}}",
         e.seq,
@@ -853,7 +849,7 @@ fn format_legacy_audit_event_json(e: &AuditEvent) -> String {
         e.kill_switch_active,
         e.status,
         e.http_status,
-        e.latency_ms,
+        latency_ms,
         e.wire_bytes,
         json_escape(&e.detail),
     )
@@ -1012,85 +1008,497 @@ fn http_json_response_ext(
     http_response_ext(status, "application/json", header_tag, json, allowed_origin, extra_headers)
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000c}' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
-            c if c.is_control() => {}
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
             c => out.push(c),
         }
     }
     out
 }
 
-fn extract_u64_field(body: &str, key: &str) -> Option<u64> {
-    let needle = format!("\"{key}\"");
-    let idx = body.find(&needle)?;
-    let rest = &body[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after_colon = rest[colon + 1..].trim_start();
-    let digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
+fn fmt_json_f64(v: f64, prec: usize) -> Result<String, &'static str> {
+    if !v.is_finite() {
+        return Err("non-finite floating-point overflow during computation");
     }
-    digits.parse::<u64>().ok()
+    let clean = if v == 0.0 { 0.0 } else { v };
+    Ok(format!("{clean:.prec$}"))
 }
 
-fn extract_float_array(body: &str) -> Vec<f64> {
-    let scan = if let Some(start) = body.find('[') {
-        let after = &body[start..];
-        after.find(']').map(|end| &after[..=end]).unwrap_or(after)
-    } else {
-        body
-    };
-    let mut vals = Vec::new();
-    let mut cur = String::new();
-    let mut inside_num = false;
-    for ch in scan.chars() {
-        if ch.is_ascii_digit() || ch == '-' || ch == '.' || (inside_num && (ch == 'e' || ch == 'E' || ch == '+')) {
-            cur.push(ch);
-            inside_num = true;
-        } else if inside_num {
-            if let Ok(v) = cur.parse::<f64>() {
-                vals.push(v);
+fn fmt_json_f64_exp(v: f64, prec: usize) -> Result<String, &'static str> {
+    if !v.is_finite() {
+        return Err("non-finite floating-point overflow during computation");
+    }
+    let clean = if v == 0.0 { 0.0 } else { v };
+    Ok(format!("{clean:.prec$e}"))
+}
+
+fn fmt_json_f64_slice(vals: &[f64], prec: usize) -> Result<String, &'static str> {
+    let mut parts = Vec::with_capacity(vals.len());
+    for &v in vals {
+        parts.push(fmt_json_f64(v, prec)?);
+    }
+    Ok(parts.join(","))
+}
+
+fn fmt_json_f32_slice(vals: &[f32], prec: usize) -> Result<String, &'static str> {
+    let mut parts = Vec::with_capacity(vals.len());
+    for &v in vals {
+        parts.push(fmt_json_f64(v as f64, prec)?);
+    }
+    Ok(parts.join(","))
+}
+
+#[derive(Debug, Clone)]
+enum JsonValue {
+    Null,
+    Bool(bool),
+    Number(String),
+    String(String),
+    Array(Vec<JsonValue>),
+    Object(HashMap<String, JsonValue>),
+}
+
+enum JsonFrame {
+    Array(Vec<JsonValue>),
+    Object {
+        map: HashMap<String, JsonValue>,
+        pending_key: String,
+    },
+}
+
+struct JsonParser<'a> {
+    input: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> JsonParser<'a> {
+    fn new(input: &'a str) -> Self {
+        Self {
+            input,
+            bytes: input.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws(&mut self) {
+        while let Some(b) = self.peek() {
+            if matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+                self.pos += 1;
+            } else {
+                break;
             }
-            cur.clear();
-            inside_num = false;
         }
     }
-    if inside_num {
-        if let Ok(v) = cur.parse::<f64>() {
-            vals.push(v);
+
+    fn consume_literal(&mut self, lit: &[u8]) -> Result<(), String> {
+        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
+            self.pos += lit.len();
+            Ok(())
+        } else {
+            Err("invalid JSON literal token".to_string())
         }
     }
-    vals
-}
 
-fn extract_string_field(body: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let idx = body.find(&needle)?;
-    let rest = &body[idx + needle.len()..];
-    let colon = rest.find(':')?;
-    let after_colon = rest[colon + 1..].trim_start();
-    if !after_colon.starts_with('"') {
-        return None;
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or_else(|| "truncated \\uXXXX escape in JSON string".to_string())?;
+        let mut val = 0u16;
+        for &b in slice {
+            let nibble = match b {
+                b'0'..=b'9' => (b - b'0') as u16,
+                b'a'..=b'f' => (b - b'a' + 10) as u16,
+                b'A'..=b'F' => (b - b'A' + 10) as u16,
+                _ => return Err("invalid hex digit in \\uXXXX escape".to_string()),
+            };
+            val = (val << 4) | nibble;
+        }
+        self.pos += 4;
+        Ok(val)
     }
-    let after_q1 = &after_colon[1..];
-    let q2 = after_q1.find('"')?;
-    Some(after_q1[..q2].to_string())
+
+    fn parse_string(&mut self) -> Result<String, String> {
+        if self.peek() != Some(b'"') {
+            return Err("expected JSON string".to_string());
+        }
+        self.pos += 1;
+        let mut out = String::new();
+        let mut seg_start = self.pos;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b == b'"' {
+                out.push_str(&self.input[seg_start..self.pos]);
+                self.pos += 1;
+                return Ok(out);
+            }
+            if b < 0x20 {
+                return Err("unescaped control character in JSON string".to_string());
+            }
+            if b == b'\\' {
+                out.push_str(&self.input[seg_start..self.pos]);
+                self.pos += 1;
+                let esc = self
+                    .peek()
+                    .ok_or_else(|| "unterminated escape sequence in JSON string".to_string())?;
+                self.pos += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'b' => out.push('\u{0008}'),
+                    b'f' => out.push('\u{000c}'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    b'u' => {
+                        let code = self.parse_hex4()?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err("lone high surrogate in JSON string".to_string());
+                            }
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("invalid low surrogate in JSON string".to_string());
+                            }
+                            let combined = 0x10000
+                                + (((code - 0xD800) as u32) << 10)
+                                + ((low - 0xDC00) as u32);
+                            let ch = char::from_u32(combined)
+                                .ok_or_else(|| "invalid Unicode scalar in JSON string".to_string())?;
+                            out.push(ch);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return Err("lone low surrogate in JSON string".to_string());
+                        } else {
+                            let ch = char::from_u32(code as u32)
+                                .ok_or_else(|| "invalid Unicode scalar in JSON string".to_string())?;
+                            out.push(ch);
+                        }
+                    }
+                    _ => return Err("invalid escape sequence in JSON string".to_string()),
+                }
+                seg_start = self.pos;
+            } else {
+                self.pos += 1;
+            }
+        }
+        Err("unterminated JSON string".to_string())
+    }
+
+    fn parse_number(&mut self) -> Result<String, String> {
+        let start = self.pos;
+        if self.peek() == Some(b'-') {
+            self.pos += 1;
+        }
+        match self.peek() {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.peek(), Some(b'0'..=b'9')) {
+                    return Err("leading zero in JSON number".to_string());
+                }
+            }
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.peek(), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err("invalid JSON number".to_string()),
+        }
+        if self.peek() == Some(b'.') {
+            self.pos += 1;
+            let frac_start = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == frac_start {
+                return Err("invalid fractional part in JSON number".to_string());
+            }
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.peek(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            let exp_start = self.pos;
+            while matches!(self.peek(), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+            if self.pos == exp_start {
+                return Err("invalid exponent in JSON number".to_string());
+            }
+        }
+        let raw = &self.input[start..self.pos];
+        let as_f64 = raw
+            .parse::<f64>()
+            .map_err(|_| "invalid JSON number".to_string())?;
+        if !as_f64.is_finite() {
+            return Err("non-finite JSON number (overflow/Inf)".to_string());
+        }
+        Ok(raw.to_string())
+    }
+
+    fn parse_value(mut self) -> Result<JsonValue, String> {
+        let mut stack: Vec<JsonFrame> = Vec::new();
+        let root: JsonValue;
+        loop {
+            self.skip_ws();
+            let val = match self.peek() {
+                Some(b'{') => {
+                    self.pos += 1;
+                    if stack.len() >= MAX_JSON_DEPTH {
+                        return Err("JSON nesting depth exceeded (max 64)".to_string());
+                    }
+                    self.skip_ws();
+                    if self.peek() == Some(b'}') {
+                        self.pos += 1;
+                        JsonValue::Object(HashMap::new())
+                    } else {
+                        let key = self.parse_string()?;
+                        self.skip_ws();
+                        if self.peek() != Some(b':') {
+                            return Err("expected ':' after JSON object key".to_string());
+                        }
+                        self.pos += 1;
+                        stack.push(JsonFrame::Object {
+                            map: HashMap::new(),
+                            pending_key: key,
+                        });
+                        continue;
+                    }
+                }
+                Some(b'[') => {
+                    self.pos += 1;
+                    if stack.len() >= MAX_JSON_DEPTH {
+                        return Err("JSON nesting depth exceeded (max 64)".to_string());
+                    }
+                    self.skip_ws();
+                    if self.peek() == Some(b']') {
+                        self.pos += 1;
+                        JsonValue::Array(Vec::new())
+                    } else {
+                        stack.push(JsonFrame::Array(Vec::new()));
+                        continue;
+                    }
+                }
+                Some(b'"') => JsonValue::String(self.parse_string()?),
+                Some(b't') => {
+                    self.consume_literal(b"true")?;
+                    JsonValue::Bool(true)
+                }
+                Some(b'f') => {
+                    self.consume_literal(b"false")?;
+                    JsonValue::Bool(false)
+                }
+                Some(b'n') => {
+                    self.consume_literal(b"null")?;
+                    JsonValue::Null
+                }
+                Some(b'-' | b'0'..=b'9') => JsonValue::Number(self.parse_number()?),
+                Some(_) => return Err("unexpected token in JSON".to_string()),
+                None => return Err("unexpected end of JSON input".to_string()),
+            };
+
+            let mut current = val;
+            let mut finished = None;
+            loop {
+                match stack.pop() {
+                    None => {
+                        finished = Some(current);
+                        break;
+                    }
+                    Some(JsonFrame::Array(mut arr)) => {
+                        arr.push(current);
+                        self.skip_ws();
+                        match self.peek() {
+                            Some(b',') => {
+                                self.pos += 1;
+                                stack.push(JsonFrame::Array(arr));
+                                break;
+                            }
+                            Some(b']') => {
+                                self.pos += 1;
+                                current = JsonValue::Array(arr);
+                            }
+                            _ => return Err("expected ',' or ']' in JSON array".to_string()),
+                        }
+                    }
+                    Some(JsonFrame::Object { mut map, pending_key }) => {
+                        if map.contains_key(&pending_key) {
+                            return Err("duplicate JSON key".to_string());
+                        }
+                        map.insert(pending_key, current);
+                        self.skip_ws();
+                        match self.peek() {
+                            Some(b',') => {
+                                self.pos += 1;
+                                self.skip_ws();
+                                let next_key = self.parse_string()?;
+                                if map.contains_key(&next_key) {
+                                    return Err("duplicate JSON key".to_string());
+                                }
+                                self.skip_ws();
+                                if self.peek() != Some(b':') {
+                                    return Err("expected ':' after JSON object key".to_string());
+                                }
+                                self.pos += 1;
+                                stack.push(JsonFrame::Object {
+                                    map,
+                                    pending_key: next_key,
+                                });
+                                break;
+                            }
+                            Some(b'}') => {
+                                self.pos += 1;
+                                current = JsonValue::Object(map);
+                            }
+                            _ => return Err("expected ',' or '}' in JSON object".to_string()),
+                        }
+                    }
+                }
+            }
+            if let Some(done) = finished {
+                root = done;
+                break;
+            }
+        }
+        self.skip_ws();
+        if self.pos != self.bytes.len() {
+            return Err("trailing data after JSON value".to_string());
+        }
+        Ok(root)
+    }
 }
 
-fn extract_session_key(headers: &[(&str, &str)], body: &str) -> Result<Option<String>, String> {
+fn parse_json_strict(input: &str) -> Result<JsonValue, String> {
+    JsonParser::new(input).parse_value()
+}
+
+fn parse_json_object(input: &str) -> Result<HashMap<String, JsonValue>, String> {
+    match parse_json_strict(input)? {
+        JsonValue::Object(map) => Ok(map),
+        _ => Err("JSON root must be an object".to_string()),
+    }
+}
+
+fn json_opt_str<'a>(obj: &'a HashMap<String, JsonValue>, key: &str) -> Result<Option<&'a str>, String> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(JsonValue::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(format!("field '{key}' must be a string")),
+    }
+}
+
+fn parse_strict_u64_lexeme(raw: &str, key: &str) -> Result<u64, String> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("field '{key}' must be a non-negative integer"));
+    }
+    raw.parse::<u64>()
+        .map_err(|_| format!("integer overflow for field '{key}'"))
+}
+
+fn json_opt_u64(obj: &HashMap<String, JsonValue>, key: &str) -> Result<Option<u64>, String> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(JsonValue::Number(raw)) => Ok(Some(parse_strict_u64_lexeme(raw, key)?)),
+        Some(_) => Err(format!("field '{key}' must be a non-negative integer")),
+    }
+}
+
+fn json_opt_u16(obj: &HashMap<String, JsonValue>, key: &str) -> Result<Option<u16>, String> {
+    match json_opt_u64(obj, key)? {
+        None => Ok(None),
+        Some(v) => u16::try_from(v)
+            .map(Some)
+            .map_err(|_| format!("integer overflow for field '{key}'")),
+    }
+}
+
+fn parse_finite_f64_array(items: &[JsonValue], key: &str) -> Result<Vec<f64>, String> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let JsonValue::Number(raw) = item else {
+            return Err(format!("field '{key}' must be an array of finite numbers"));
+        };
+        let v = raw
+            .parse::<f64>()
+            .map_err(|_| format!("invalid number in field '{key}'"))?;
+        if !v.is_finite() {
+            return Err(format!("field '{key}' contains non-finite (NaN/Inf) value"));
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+fn json_opt_float_vector(
+    obj: &HashMap<String, JsonValue>,
+    keys: &[&str],
+    min_len: usize,
+) -> Result<Option<Vec<f64>>, String> {
+    let mut found: Option<(&str, &Vec<JsonValue>)> = None;
+    for &k in keys {
+        if let Some(v) = obj.get(k) {
+            if found.is_some() {
+                return Err("conflicting vector fields in JSON object".to_string());
+            }
+            match v {
+                JsonValue::Array(items) => found = Some((k, items)),
+                _ => return Err(format!("field '{k}' must be an array of finite numbers")),
+            }
+        }
+    }
+    let Some((key, items)) = found else {
+        return Ok(None);
+    };
+    if items.len() < min_len {
+        return Err(format!("field '{key}' must contain at least {min_len} finite numbers"));
+    }
+    Ok(Some(parse_finite_f64_array(items, key)?))
+}
+
+fn json_required_float_vector(
+    obj: &HashMap<String, JsonValue>,
+    keys: &[&str],
+    min_len: usize,
+) -> Result<Vec<f64>, String> {
+    json_opt_float_vector(obj, keys, min_len)?
+        .ok_or_else(|| format!("missing required vector field (expected one of: {})", keys.join(", ")))
+}
+
+fn extract_session_key(
+    headers: &[(&str, &str)],
+    obj: &HashMap<String, JsonValue>,
+) -> Result<Option<String>, String> {
     let hdr = single_header(headers, "x-neuralese-session-id")
         .map_err(|_| "duplicate X-Neuralese-Session-Id header".to_string())?
         .map(validate_session_key)
         .transpose()?;
-    let body_raw = extract_string_field(body, "session_id")
-        .or_else(|| extract_u64_field(body, "session_id").map(|n| n.to_string()));
+    let body_raw = match obj.get("session_id") {
+        None => None,
+        Some(JsonValue::String(s)) => Some(s.clone()),
+        Some(JsonValue::Number(raw)) => Some(parse_strict_u64_lexeme(raw, "session_id")?.to_string()),
+        Some(_) => return Err("field 'session_id' must be a string or non-negative u64 integer".to_string()),
+    };
     let body_key = body_raw.as_deref().map(validate_session_key).transpose()?;
     match (hdr, body_key) {
         (Some(h), Some(b)) if h != b => Err("conflicting X-Neuralese-Session-Id header and session_id field".to_string()),
@@ -1229,11 +1637,40 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             );
         }
     };
-    if let Err((is_too_large, msg)) = validate_content_length_and_encoding(&headers, body.len()) {
-        let status = if is_too_large { "413 Payload Too Large" } else { "400 Bad Request" };
-        let tag = if is_too_large { "Payload-Too-Large" } else { "Bad-Framing" };
-        return http_json_response_ext(status, tag, &format!("{{\"error\":\"{}\"}}", json_escape(msg)), None, "");
-    }
+    let content_len = match validate_content_length_and_encoding(&headers, body.len()) {
+        Ok(cl) => cl,
+        Err((is_too_large, msg)) => {
+            let status = if is_too_large { "413 Payload Too Large" } else { "400 Bad Request" };
+            let tag = if is_too_large { "Payload-Too-Large" } else { "Bad-Framing" };
+            return http_json_response_ext(status, tag, &format!("{{\"error\":\"{}\"}}", json_escape(msg)), None, "");
+        }
+    };
+    let body = if let Some(cl) = content_len {
+        if body.len() < cl {
+            return http_json_response_ext(
+                "400 Bad Request",
+                "Bad-Framing",
+                "{\"error\":\"incomplete request body\"}",
+                None,
+                "",
+            );
+        }
+        // Slice strictly to Content-Length (fail closed if cut lands inside a multi-byte UTF-8 char).
+        match body.get(..cl) {
+            Some(sliced) => sliced,
+            None => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-Framing",
+                    "{\"error\":\"invalid UTF-8 boundary at content-length\"}",
+                    None,
+                    "",
+                );
+            }
+        }
+    } else {
+        body
+    };
     if let Err(msg) = validate_request_path(path) {
         return http_json_response_ext(
             "400 Bad Request",
@@ -1291,10 +1728,33 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
 
     // GAP-09: Irreversible kill-switch halt endpoint (auth-protected, no auto-rearm endpoint).
     if method == "POST" && route_path == "/v1/control/halt" {
-        let raw_reason = extract_string_field(body, "reason")
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "operator_halt".to_string());
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let raw_reason = match json_opt_str(&obj, "reason") {
+            Ok(r) => r
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "operator_halt".to_string()),
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
         let safe_reason = redact_and_truncate(&raw_reason, config, MAX_HALT_REASON_BYTES);
         let (info, newly_halted) = state.trigger_halt(safe_reason);
         if newly_halted {
@@ -1423,12 +1883,33 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("403 Forbidden", "Ref-Key-Disabled", &format!("{{\"error\":\"{}\"}}", json_escape(e)), allowed_origin, "");
             }
         };
-        let kid = extract_u64_field(body, "kid").map(|v| v as u16).unwrap_or(DEFAULT_NTP02_KEY_ID);
-        let mut nums = extract_float_array(body);
-        if nums.len() < 64 {
-            nums = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
-        }
-        let seq = match extract_u64_field(body, "seq_nonce") {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.2-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let kid = match json_opt_u16(&obj, "kid") {
+            Ok(Some(v)) => v,
+            Ok(None) => DEFAULT_NTP02_KEY_ID,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.2-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let nums = match json_opt_float_vector(&obj, &["thought", "vector"], 64) {
+            Ok(Some(v)) => v,
+            Ok(None) => (0..64).map(|i| ((i as f64) * 0.23).cos()).collect(),
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.2-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let explicit_seq = match json_opt_u64(&obj, "seq_nonce") {
+            Ok(s) => s,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.2-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let seq = match explicit_seq {
             Some(s) => s,
             None => match state.replay.lock() {
                 Ok(mut st) => {
@@ -1454,6 +1935,9 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         };
         match ntp02_pack_frame(&nums[..64], &key, kid, seq, DEFAULT_BASIS_DESCRIPTOR) {
             Ok(frame) => {
+                let Ok(red_x) = fmt_json_f64(256.0 / (frame.len() as f64), 2) else {
+                    return http_json_response_ext("400 Bad Request", "NTPv0.2-Pack-Rejected", "{\"error\":\"non-finite floating-point overflow during computation\"}", allowed_origin, "");
+                };
                 let hex = hex_encode(&frame);
                 state.record_audit(
                     config,
@@ -1467,11 +1951,10 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     "pack",
                 );
                 let json = format!(
-                    "{{\"protocol\":\"NTP-frame-v0.2\",\"wire_version\":\"0x03\",\"mac\":\"HMAC-SHA-256-128\",\"kid\":{},\"seq_nonce\":{},\"ntp02_wire_bytes\":{},\"raw_bytes\":256,\"wire_reduction_x\":{:.2},\"frame_hex\":\"{}\"}}",
+                    "{{\"protocol\":\"NTP-frame-v0.2\",\"wire_version\":\"0x03\",\"mac\":\"HMAC-SHA-256-128\",\"kid\":{},\"seq_nonce\":{},\"ntp02_wire_bytes\":{},\"raw_bytes\":256,\"wire_reduction_x\":{red_x},\"frame_hex\":\"{}\"}}",
                     kid,
                     seq,
                     frame.len(),
-                    256.0 / (frame.len() as f64),
                     hex
                 );
                 return http_json_response_ext("200 OK", "NTPv0.2-Signed-HMAC128", &json, allowed_origin, "");
@@ -1490,10 +1973,22 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("403 Forbidden", "Ref-Key-Disabled", &format!("{{\"ntp02_verified\":false,\"error\":\"{}\"}}", json_escape(e)), allowed_origin, "");
             }
         };
-        let Some(hex) = extract_string_field(body, "frame_hex") else {
-            return http_json_response_ext("400 Bad Request", "NTPv0.2-Missing-Frame", "{\"ntp02_verified\":false,\"error\":\"missing frame_hex\"}", allowed_origin, "");
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.2-Bad-JSON", &format!("{{\"ntp02_verified\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
         };
-        let res = match hex_decode(&hex) {
+        let hex = match json_opt_str(&obj, "frame_hex") {
+            Ok(Some(h)) => h,
+            Ok(None) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.2-Missing-Frame", "{\"ntp02_verified\":false,\"error\":\"missing frame_hex\"}", allowed_origin, "");
+            }
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.2-Bad-JSON", &format!("{{\"ntp02_verified\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let res = match hex_decode(hex) {
             Ok(bytes) => {
                 if let Ok(mut st) = state.replay.lock() {
                     let verified = ntp02_verify_and_unpack(
@@ -1525,6 +2020,9 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         };
         match res {
             Ok(unp) => {
+                let Ok(ir) = fmt_json_f32_slice(&unp.bulk_ir_state, 6) else {
+                    return http_json_response_ext("400 Bad Request", "NTPv0.2-Rejected", "{\"ntp02_verified\":false,\"error\":\"non-finite bulk_ir_state\"}", allowed_origin, "");
+                };
                 state.record_audit(
                     config,
                     "/v2/ntp02-verify-unpack",
@@ -1536,7 +2034,6 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     format!("kid={} seq={} basis=0x{:016x}", unp.kid, unp.seq_nonce, unp.basis_id),
                     "verify_ok",
                 );
-                let ir = unp.bulk_ir_state.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
                 let json = format!(
                     "{{\"ntp02_verified\":true,\"kid\":{},\"seq_nonce\":{},\"basis_id\":\"0x{:016x}\",\"phase_commit\":\"0x{:016x}\",\"certified_10layer_mask\":\"0x{:04x}\",\"bulk_ir_state\":[{ir}]}}",
                     unp.kid, unp.seq_nonce, unp.basis_id, unp.phase_commit, unp.certified_10layer_mask
@@ -1558,12 +2055,33 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("403 Forbidden", "Ref-Key-Disabled", &format!("{{\"error\":\"{}\"}}", json_escape(e)), allowed_origin, "");
             }
         };
-        let kid = extract_u64_field(body, "kid").map(|v| v as u16).unwrap_or(DEFAULT_NTP03_KEY_ID);
-        let mut nums = extract_float_array(body);
-        if nums.len() < 64 {
-            nums = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
-        }
-        let seq = match extract_u64_field(body, "seq_nonce") {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.3-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let kid = match json_opt_u16(&obj, "kid") {
+            Ok(Some(v)) => v,
+            Ok(None) => DEFAULT_NTP03_KEY_ID,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.3-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let nums = match json_opt_float_vector(&obj, &["thought", "vector"], 64) {
+            Ok(Some(v)) => v,
+            Ok(None) => (0..64).map(|i| ((i as f64) * 0.23).cos()).collect(),
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.3-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let explicit_seq = match json_opt_u64(&obj, "seq_nonce") {
+            Ok(s) => s,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.3-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let seq = match explicit_seq {
             Some(s) => s,
             None => match state.replay.lock() {
                 Ok(mut st) => {
@@ -1623,10 +2141,22 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("403 Forbidden", "Ref-Key-Disabled", &format!("{{\"ntp03_verified\":false,\"error\":\"{}\"}}", json_escape(e)), allowed_origin, "");
             }
         };
-        let Some(hex) = extract_string_field(body, "frame_hex") else {
-            return http_json_response_ext("400 Bad Request", "NTPv0.3-Missing-Frame", "{\"ntp03_verified\":false,\"error\":\"missing frame_hex\"}", allowed_origin, "");
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.3-Bad-JSON", &format!("{{\"ntp03_verified\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
         };
-        let res = match hex_decode(&hex) {
+        let hex = match json_opt_str(&obj, "frame_hex") {
+            Ok(Some(h)) => h,
+            Ok(None) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.3-Missing-Frame", "{\"ntp03_verified\":false,\"error\":\"missing frame_hex\"}", allowed_origin, "");
+            }
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.3-Bad-JSON", &format!("{{\"ntp03_verified\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let res = match hex_decode(hex) {
             Ok(bytes) => {
                 if let Ok(mut st) = state.replay.lock() {
                     let verified = ntp03_verify_and_unpack(
@@ -1658,6 +2188,9 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         };
         match res {
             Ok(unp) => {
+                let Ok(ir) = fmt_json_f32_slice(&unp.bulk_ir_state, 6) else {
+                    return http_json_response_ext("400 Bad Request", "NTPv0.3-Rejected", "{\"ntp03_verified\":false,\"error\":\"non-finite bulk_ir_state\"}", allowed_origin, "");
+                };
                 state.record_audit(
                     config,
                     "/v2/ntp03-verify-unpack",
@@ -1669,7 +2202,6 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     format!("kid={} seq={} basis=0x{:016x}", unp.kid, unp.seq_nonce, unp.basis_id),
                     "verify_ok",
                 );
-                let ir = unp.bulk_ir_state.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
                 let json = format!(
                     "{{\"ntp03_verified\":true,\"kid\":{},\"seq_nonce\":{},\"basis_id\":\"0x{:016x}\",\"bulk_ir_state\":[{ir}]}}",
                     unp.kid, unp.seq_nonce, unp.basis_id
@@ -1685,7 +2217,19 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     if method == "POST" && path == "/v2/ntp04-handshake" {
-        let requested_key = match extract_session_key(&headers, body) {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-JSON",
+                    &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let requested_key = match extract_session_key(&headers, &obj) {
             Ok(k) => k,
             Err(e) => {
                 return http_json_response_ext(
@@ -1697,16 +2241,28 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 );
             }
         };
-        let (Some(cp_hex), Some(cn_hex)) = (extract_string_field(body, "c_pub_hex"), extract_string_field(body, "c_nonce_hex")) else {
-            return http_json_response_ext(
-                "400 Bad Request",
-                "NTPv0.4-Bad-Hello",
-                "{\"handshake_ok\":false,\"error\":\"missing c_pub_hex or c_nonce_hex\"}",
-                allowed_origin,
-                "",
-            );
+        let (cp_hex, cn_hex) = match (json_opt_str(&obj, "c_pub_hex"), json_opt_str(&obj, "c_nonce_hex")) {
+            (Ok(Some(p)), Ok(Some(n))) => (p, n),
+            (Err(e), _) | (_, Err(e)) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-Hello",
+                    &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+            _ => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-Hello",
+                    "{\"handshake_ok\":false,\"error\":\"missing c_pub_hex or c_nonce_hex\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
         };
-        let (Ok(cp_v), Ok(cn_v)) = (hex_decode(&cp_hex), hex_decode(&cn_hex)) else {
+        let (Ok(cp_v), Ok(cn_v)) = (hex_decode(cp_hex), hex_decode(cn_hex)) else {
             return http_json_response_ext("400 Bad Request", "NTPv0.4-Bad-Hex", "{\"handshake_ok\":false,\"error\":\"invalid hex\"}", allowed_origin, "");
         };
         if cp_v.len() != 32 || cn_v.len() != 32 {
@@ -1838,7 +2394,19 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
 
     // SSPJ-06: Mutual handshake verification (`c_confirm`) required before activating session.
     if method == "POST" && path == "/v2/ntp04-confirm" {
-        let session_key = match extract_session_key(&headers, body) {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-JSON",
+                    &format!("{{\"confirmed\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let session_key = match extract_session_key(&headers, &obj) {
             Ok(Some(k)) => k,
             Ok(None) => {
                 return http_json_response_ext(
@@ -1859,27 +2427,39 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 );
             }
         };
-        let Some(cc_hex) = extract_string_field(body, "c_confirm_hex") else {
-            state.record_audit(
-                config,
-                "/v2/ntp04-confirm",
-                "C_CONFIRM_MISSING",
-                0,
-                0,
-                403,
-                elapsed_ms(started_at),
-                format!("key={session_key} missing c_confirm_hex"),
-                "verify_err",
-            );
-            return http_json_response_ext(
-                "403 Forbidden",
-                "NTPv0.4-Confirm-Rejected",
-                "{\"confirmed\":false,\"error\":\"missing c_confirm_hex\"}",
-                allowed_origin,
-                "",
-            );
+        let cc_hex = match json_opt_str(&obj, "c_confirm_hex") {
+            Ok(Some(h)) => h,
+            Ok(None) => {
+                state.record_audit(
+                    config,
+                    "/v2/ntp04-confirm",
+                    "C_CONFIRM_MISSING",
+                    0,
+                    0,
+                    403,
+                    elapsed_ms(started_at),
+                    format!("key={session_key} missing c_confirm_hex"),
+                    "verify_err",
+                );
+                return http_json_response_ext(
+                    "403 Forbidden",
+                    "NTPv0.4-Confirm-Rejected",
+                    "{\"confirmed\":false,\"error\":\"missing c_confirm_hex\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-JSON",
+                    &format!("{{\"confirmed\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
         };
-        let c_confirm: [u8; 32] = match hex_decode(&cc_hex) {
+        let c_confirm: [u8; 32] = match hex_decode(cc_hex) {
             Ok(bytes) if bytes.len() == 32 => {
                 let mut arr = [0u8; 32];
                 arr.copy_from_slice(&bytes);
@@ -1980,7 +2560,19 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     if method == "POST" && path == "/v2/ntp04-pack" {
-        let session_key = match extract_session_key(&headers, body) {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let session_key = match extract_session_key(&headers, &obj) {
             Ok(Some(k)) => k,
             Ok(None) => {
                 return http_json_response_ext(
@@ -2001,10 +2593,19 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 );
             }
         };
-        let mut nums = extract_float_array(body);
-        if nums.len() < 64 {
-            nums = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
-        }
+        let nums = match json_opt_float_vector(&obj, &["thought", "vector"], 0) {
+            Ok(Some(v)) => v,
+            Ok(None) => (0..64).map(|i| ((i as f64) * 0.23).cos()).collect(),
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Pack-Rejected",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
         let res = if let Ok(mut sessions) = state.ntp04_sessions.lock() {
             match sessions.get_mut(&session_key) {
                 Some(entry) if !entry.confirmed => Err((
@@ -2014,7 +2615,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 )),
                 Some(entry) => {
                     let sess = &mut entry.session;
-                    match sess.pack_frame(&nums[..64]) {
+                    match sess.pack_frame(&nums) {
                         Ok(f) => {
                             if let Some(base) = state.counter_state_path.as_deref() {
                                 if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
@@ -2068,7 +2669,19 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     if method == "POST" && path == "/v2/ntp04-verify-unpack" {
-        let session_key = match extract_session_key(&headers, body) {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-JSON",
+                    &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let session_key = match extract_session_key(&headers, &obj) {
             Ok(Some(k)) => k,
             Ok(None) => {
                 return http_json_response_ext(
@@ -2089,10 +2702,16 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 );
             }
         };
-        let Some(hex) = extract_string_field(body, "frame_hex") else {
-            return http_json_response_ext("400 Bad Request", "NTPv0.4-Missing-Frame", "{\"ntp04_verified\":false,\"error\":\"missing frame_hex\"}", allowed_origin, "");
+        let hex = match json_opt_str(&obj, "frame_hex") {
+            Ok(Some(h)) => h,
+            Ok(None) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.4-Missing-Frame", "{\"ntp04_verified\":false,\"error\":\"missing frame_hex\"}", allowed_origin, "");
+            }
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.4-Bad-JSON", &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
         };
-        let res = match hex_decode(&hex) {
+        let res = match hex_decode(hex) {
             Ok(bytes) => {
                 if let Ok(mut sessions) = state.ntp04_sessions.lock() {
                     match sessions.get_mut(&session_key) {
@@ -2132,8 +2751,10 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         };
         match res {
             Ok(unp) => {
+                let Ok(ir) = fmt_json_f32_slice(&unp.bulk_ir_state, 6) else {
+                    return http_json_response_ext("400 Bad Request", "NTPv0.4-Rejected", "{\"ntp04_verified\":false,\"error\":\"non-finite bulk_ir_state\"}", allowed_origin, "");
+                };
                 state.record_audit(config, "/v2/ntp04-verify-unpack", "DECRYPTED_NTP04_C2S", 76, 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={} ep={} seq={}", unp.session_id, unp.epoch, unp.seq), "verify_ok");
-                let ir = unp.bulk_ir_state.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
                 let json = format!(
                     "{{\"ntp04_verified\":true,\"session_key\":\"{}\",\"session_id\":{},\"epoch\":{},\"seq\":{},\"basis_id\":\"0x{:016x}\",\"bulk_ir_state\":[{ir}]}}",
                     json_escape(&session_key), unp.session_id, unp.epoch, unp.seq, unp.basis_id
@@ -2165,7 +2786,19 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     if method == "POST" && path == "/v2/ntp04-rotate" {
-        let session_key = match extract_session_key(&headers, body) {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-JSON",
+                    &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let session_key = match extract_session_key(&headers, &obj) {
             Ok(Some(k)) => k,
             Ok(None) => {
                 return http_json_response_ext(
@@ -2247,11 +2880,26 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("403 Forbidden", "Ref-Key-Disabled", &format!("{{\"error\":\"{}\"}}", json_escape(e)), allowed_origin, "");
             }
         };
-        let mut nums = extract_float_array(body);
-        if nums.len() < 64 {
-            nums = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
-        }
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP/2-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let nums = match json_opt_float_vector(&obj, &["thought", "vector"], 64) {
+            Ok(Some(v)) => v,
+            Ok(None) => (0..64).map(|i| ((i as f64) * 0.23).cos()).collect(),
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP/2-Bad-JSON", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
         let frame = ntp2_pack_holographic_frame(&nums[..64], key);
+        if let Err(e) = ntp2_verify_and_unpack(&frame, key) {
+            return http_json_response_ext("400 Bad Request", "NTP/2-Pack-Rejected", &format!("{{\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+        }
+        let Ok(red_x) = fmt_json_f64(256.0 / (frame.len() as f64), 2) else {
+            return http_json_response_ext("400 Bad Request", "NTP/2-Pack-Rejected", "{\"error\":\"non-finite floating-point overflow during computation\"}", allowed_origin, "");
+        };
         let hex = hex_encode(&frame);
         state.record_audit(
             config,
@@ -2265,9 +2913,8 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             "pack",
         );
         let json = format!(
-            "{{\"protocol\":\"NTP/2\",\"raw_bytes\":256,\"ntp2_wire_bytes\":{},\"wire_reduction_x\":{:.2},\"flags_hex\":\"0x1f\",\"frame_hex\":\"{}\"}}",
+            "{{\"protocol\":\"NTP/2\",\"raw_bytes\":256,\"ntp2_wire_bytes\":{},\"wire_reduction_x\":{red_x},\"flags_hex\":\"0x1f\",\"frame_hex\":\"{}\"}}",
             frame.len(),
-            256.0 / (frame.len() as f64),
             hex
         );
         return http_json_response_ext("200 OK", "NTP/2-Signed", &json, allowed_origin, "");
@@ -2280,17 +2927,41 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("403 Forbidden", "Ref-Key-Disabled", &format!("{{\"ntp2_verified\":false,\"error\":\"{}\"}}", json_escape(e)), allowed_origin, "");
             }
         };
-        let Some(hex) = extract_string_field(body, "frame_hex") else {
-            return http_json_response_ext(
-                "400 Bad Request",
-                "NTP/2-Missing-Frame",
-                "{\"ntp2_verified\":false,\"error\":\"missing frame_hex\"}",
-                allowed_origin,
-                "",
-            );
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP/2-Bad-JSON", &format!("{{\"ntp2_verified\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
         };
-        match hex_decode(&hex).and_then(|b| ntp2_verify_and_unpack(&b, key)) {
+        let hex = match json_opt_str(&obj, "frame_hex") {
+            Ok(Some(h)) => h,
+            Ok(None) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTP/2-Missing-Frame",
+                    "{\"ntp2_verified\":false,\"error\":\"missing frame_hex\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTP/2-Bad-JSON",
+                    &format!("{{\"ntp2_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        match hex_decode(hex).and_then(|b| ntp2_verify_and_unpack(&b, key)) {
             Ok(unp) => {
+                let (Ok(ir), Ok(chsh_str)) = (
+                    fmt_json_f32_slice(&unp.bulk_ir_state, 6),
+                    fmt_json_f64((unp.chsh_x10000 as f64) / 10000.0, 4),
+                ) else {
+                    return http_json_response_ext("400 Bad Request", "NTP/2-Rejected", "{\"ntp2_verified\":false,\"error\":\"non-finite bulk_ir_state\"}", allowed_origin, "");
+                };
                 state.record_audit(
                     config,
                     "/v2/ntp2-verify-unpack",
@@ -2299,21 +2970,14 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     0,
                     200,
                     elapsed_ms(started_at),
-                    format!("CHSH={:.4} Heyting={}", (unp.chsh_x10000 as f64) / 10000.0, unp.heyting_triples),
+                    format!("CHSH={chsh_str} Heyting={}", unp.heyting_triples),
                     "verify_ok",
                 );
-                let ir = unp
-                    .bulk_ir_state
-                    .iter()
-                    .map(|v| format!("{v:.6}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
                 let json = format!(
-                    "{{\"ntp2_verified\":true,\"boundary_dim\":{},\"bulk_ir_dim\":{},\"certified_10layer_mask\":\"0x{:04x}\",\"post_lindblad_chsh\":{:.4},\"heyting_triples\":{},\"zk_phase_tag\":\"ntp1-zk://{:016x}\",\"bulk_ir_state\":[{ir}]}}",
+                    "{{\"ntp2_verified\":true,\"boundary_dim\":{},\"bulk_ir_dim\":{},\"certified_10layer_mask\":\"0x{:04x}\",\"post_lindblad_chsh\":{chsh_str},\"heyting_triples\":{},\"zk_phase_tag\":\"ntp1-zk://{:016x}\",\"bulk_ir_state\":[{ir}]}}",
                     unp.boundary_dim,
                     unp.bulk_ir_dim,
                     unp.certified_10layer_mask,
-                    (unp.chsh_x10000 as f64) / 10000.0,
                     unp.heyting_triples,
                     unp.zk_phase_tag
                 );
@@ -2344,12 +3008,43 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("403 Forbidden", "Ref-Key-Disabled", &format!("{{\"relay_ok\":false,\"error\":\"{}\"}}", json_escape(e)), allowed_origin, "");
             }
         };
-        let prompt_text = extract_string_field(body, "text").unwrap_or_else(|| {
-            "Reasoning step: map relational concept vector across local LAN without cloud".to_string()
-        });
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP/2-Relay-Bad-JSON", &format!("{{\"relay_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let opt_text = match json_opt_str(&obj, "text") {
+            Ok(t) => t,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP/2-Relay-Bad-JSON", &format!("{{\"relay_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let opt_hex = match json_opt_str(&obj, "frame_hex") {
+            Ok(h) => h,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP/2-Relay-Bad-JSON", &format!("{{\"relay_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let opt_vec = match json_opt_float_vector(&obj, &["thought", "vector"], 64) {
+            Ok(v) => v,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP/2-Relay-Bad-JSON", &format!("{{\"relay_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        if opt_text.is_none() && opt_hex.is_none() && opt_vec.is_none() {
+            return http_json_response_ext(
+                "400 Bad Request",
+                "NTP/2-Relay-Bad-JSON",
+                "{\"relay_ok\":false,\"error\":\"missing text, frame_hex, or vector/thought\"}",
+                allowed_origin,
+                "",
+            );
+        }
+        let prompt_text = opt_text.unwrap_or("Reasoning step: map relational concept vector across local LAN without cloud");
         let text_utf8_bytes = prompt_text.len();
-        let frame = if let Some(hex) = extract_string_field(body, "frame_hex") {
-            match hex_decode(&hex) {
+        let frame = if let Some(hex) = opt_hex {
+            match hex_decode(hex) {
                 Ok(b) => b,
                 Err(e) => {
                     state.record_audit(config, "/v2/ntp2-relay", "REJECTED_HEX", 0, 0, 400, elapsed_ms(started_at), e.clone(), "verify_err");
@@ -2363,14 +3058,17 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 }
             }
         } else {
-            let mut nums = extract_float_array(body);
-            if nums.len() < 64 {
-                nums = deterministic_prompt_embedding_64(&prompt_text);
-            }
+            let nums = opt_vec.unwrap_or_else(|| deterministic_prompt_embedding_64(prompt_text));
             ntp2_pack_holographic_frame(&nums[..64], key)
         };
         match ntp2_verify_and_unpack(&frame, key) {
             Ok(unp) => {
+                let (Ok(ir), Ok(red_x)) = (
+                    fmt_json_f32_slice(&unp.bulk_ir_state, 6),
+                    fmt_json_f64(256.0 / (frame.len() as f64), 2),
+                ) else {
+                    return http_json_response_ext("400 Bad Request", "NTP/2-Relay-Rejected", "{\"relay_ok\":false,\"error\":\"non-finite floating-point overflow during computation\"}", allowed_origin, "");
+                };
                 state.record_audit(
                     config,
                     "/v2/ntp2-relay",
@@ -2382,17 +3080,10 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     format!("52B NTP/2 vs 256B raw vs {}B UTF-8", text_utf8_bytes),
                     "verify_ok",
                 );
-                let ir = unp
-                    .bulk_ir_state
-                    .iter()
-                    .map(|v| format!("{v:.6}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
                 let json = format!(
-                    "{{\"relay_ok\":true,\"mode\":\"no-cloud-lan\",\"ntp2_wire_bytes\":{},\"raw_f32_bytes\":256,\"text_utf8_bytes\":{},\"vs_raw_reduction_x\":{:.2},\"certified_10layer_mask\":\"0x{:04x}\",\"frame_hex\":\"{}\",\"bulk_ir_state\":[{ir}]}}",
+                    "{{\"relay_ok\":true,\"mode\":\"no-cloud-lan\",\"ntp2_wire_bytes\":{},\"raw_f32_bytes\":256,\"text_utf8_bytes\":{},\"vs_raw_reduction_x\":{red_x},\"certified_10layer_mask\":\"0x{:04x}\",\"frame_hex\":\"{}\",\"bulk_ir_state\":[{ir}]}}",
                     frame.len(),
                     text_utf8_bytes,
-                    256.0 / (frame.len() as f64),
                     unp.certified_10layer_mask,
                     hex_encode(&frame)
                 );
@@ -2407,10 +3098,85 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     if method == "POST" && (path == "/api/embed" || path == "/api/embeddings") {
-        let model = extract_string_field(body, "model").unwrap_or_else(|| "smollm2:135m".to_string());
-        let prompt = extract_string_field(body, "prompt")
-            .or_else(|| extract_string_field(body, "input"))
-            .unwrap_or_else(|| "neuralese latent firewall proxy".to_string());
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let model = match json_opt_str(&obj, "model") {
+            Ok(Some(m)) => m.to_string(),
+            Ok(None) => "smollm2:135m".to_string(),
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let prompt_opt = match json_opt_str(&obj, "prompt") {
+            Ok(p) => p,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let input_opt = match json_opt_str(&obj, "input") {
+            Ok(p) => p,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let prompt = match (prompt_opt, input_opt) {
+            (Some(_), Some(_)) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    "{\"error\":\"conflicting prompt and input fields\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            (Some(p), None) | (None, Some(p)) if !p.is_empty() => p.to_string(),
+            (Some(_), None) | (None, Some(_)) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    "{\"error\":\"prompt/input must be non-empty\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            (None, None) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    "{\"error\":\"missing required prompt or input field\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
 
         // Attempt upstream local Ollama (`127.0.0.1:11434`) without forwarding caller Authorization headers.
         let mut upstream_source = "local-deterministic-manifold";
@@ -2426,12 +3192,57 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             let _ = upstream.flush();
             let mut resp_buf = Vec::new();
             if upstream.read_to_end(&mut resp_buf).is_ok() && !resp_buf.is_empty() {
-                let text_resp = String::from_utf8_lossy(&resp_buf);
+                let Ok(text_resp) = std::str::from_utf8(&resp_buf) else {
+                    return http_json_response_ext(
+                        "502 Bad Gateway",
+                        "Ollama-Bad-Response",
+                        "{\"error\":\"invalid UTF-8 in upstream embedding response\"}",
+                        allowed_origin,
+                        "",
+                    );
+                };
                 if let Some((_, json_body)) = text_resp.split_once("\r\n\r\n") {
-                    let parsed = extract_float_array(json_body);
-                    if parsed.len() >= 16 {
-                        raw_vec = parsed;
-                        upstream_source = "ollama-127.0.0.1:11434";
+                    let Ok(up_obj) = parse_json_object(json_body) else {
+                        return http_json_response_ext(
+                            "502 Bad Gateway",
+                            "Ollama-Bad-Response",
+                            "{\"error\":\"invalid JSON in upstream embedding response\"}",
+                            allowed_origin,
+                            "",
+                        );
+                    };
+                    let parsed_opt = if let Some(val) = up_obj.get("embedding") {
+                        match val {
+                            JsonValue::Array(items) => parse_finite_f64_array(items, "embedding").map(Some),
+                            _ => Err("upstream 'embedding' must be an array of finite numbers".to_string()),
+                        }
+                    } else if let Some(val) = up_obj.get("embeddings") {
+                        match val {
+                            JsonValue::Array(rows) => match rows.first() {
+                                Some(JsonValue::Array(items)) => parse_finite_f64_array(items, "embeddings").map(Some),
+                                Some(_) => Err("upstream 'embeddings[0]' must be an array of finite numbers".to_string()),
+                                None => Ok(None),
+                            },
+                            _ => Err("upstream 'embeddings' must be a nested array of finite numbers".to_string()),
+                        }
+                    } else {
+                        Ok(None)
+                    };
+                    match parsed_opt {
+                        Ok(Some(parsed)) if parsed.len() >= 16 => {
+                            raw_vec = parsed;
+                            upstream_source = "ollama-127.0.0.1:11434";
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            return http_json_response_ext(
+                                "502 Bad Gateway",
+                                "Ollama-Bad-Response",
+                                &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                                allowed_origin,
+                                "",
+                            );
+                        }
                     }
                 }
             }
@@ -2444,9 +3255,32 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         let tail_len = (raw_vec.len() - r_cut).max(1) as f64;
         let e_before: f64 = raw_vec[r_cut..].iter().map(|v| v * v).sum::<f64>() / tail_len;
         let e_after: f64 = clean[r_cut..].iter().map(|v| v * v).sum::<f64>() / tail_len;
+        let (Ok(emb_str), Ok(cos_str), Ok(eb_str), Ok(ea_str)) = (
+            fmt_json_f64_slice(&clean, 6),
+            fmt_json_f64(cos, 6),
+            fmt_json_f64(e_before, 6),
+            fmt_json_f64(e_after, 6),
+        ) else {
+            return http_json_response_ext(
+                "400 Bad Request",
+                "Non-Finite-Float",
+                "{\"error\":\"non-finite floating-point overflow during computation\"}",
+                allowed_origin,
+                "",
+            );
+        };
         let (frame_len, frame_hex_json) = match resolve_ntp2_key(config) {
             Ok(k) => {
                 let frame = ntp2_pack_holographic_frame(&clean, k);
+                if ntp2_verify_and_unpack(&frame, k).is_err() {
+                    return http_json_response_ext(
+                        "400 Bad Request",
+                        "Non-Finite-Float",
+                        "{\"error\":\"non-finite floating-point overflow during frame packing\"}",
+                        allowed_origin,
+                        "",
+                    );
+                }
                 (frame.len(), format!("\"{}\"", hex_encode(&frame)))
             }
             Err(_) => (0, "null".to_string()),
@@ -2460,19 +3294,18 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             ((raw_vec.len() * 4) as u64).saturating_sub(frame_len as u64),
             200,
             elapsed_ms(started_at),
-            format!("model={} src={} dim={} cos={:.4}", model, upstream_source, clean.len(), cos),
+            format!("model={} src={} dim={} cos={cos_str}", model, upstream_source, clean.len()),
             "ollama",
         );
 
-        let emb_str = clean.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
         let json = if path == "/api/embeddings" {
             format!(
-                "{{\"model\":\"{}\",\"embedding\":[{emb_str}],\"sspj_firewall\":{{\"sanitized\":true,\"upstream\":\"{upstream_source}\",\"principal_rank\":{r_cut},\"principal_cosine\":{cos:.6},\"covert_energy_before\":{e_before:.6},\"covert_energy_after\":{e_after:.6},\"ntp2_frame_hex\":{frame_hex_json}}}}}",
+                "{{\"model\":\"{}\",\"embedding\":[{emb_str}],\"sspj_firewall\":{{\"sanitized\":true,\"upstream\":\"{upstream_source}\",\"principal_rank\":{r_cut},\"principal_cosine\":{cos_str},\"covert_energy_before\":{eb_str},\"covert_energy_after\":{ea_str},\"ntp2_frame_hex\":{frame_hex_json}}}}}",
                 json_escape(&model)
             )
         } else {
             format!(
-                "{{\"model\":\"{}\",\"embeddings\":[[{emb_str}]],\"sspj_firewall\":{{\"sanitized\":true,\"upstream\":\"{upstream_source}\",\"principal_rank\":{r_cut},\"principal_cosine\":{cos:.6},\"covert_energy_before\":{e_before:.6},\"covert_energy_after\":{e_after:.6},\"ntp2_frame_hex\":{frame_hex_json}}}}}",
+                "{{\"model\":\"{}\",\"embeddings\":[[{emb_str}]],\"sspj_firewall\":{{\"sanitized\":true,\"upstream\":\"{upstream_source}\",\"principal_rank\":{r_cut},\"principal_cosine\":{cos_str},\"covert_energy_before\":{eb_str},\"covert_energy_after\":{ea_str},\"ntp2_frame_hex\":{frame_hex_json}}}}}",
                 json_escape(&model)
             )
         };
@@ -2480,14 +3313,49 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     if method == "POST" && path == "/v1/audit-sanitize" {
-        let mut nums = extract_float_array(body);
-        if nums.len() < 4 {
-            nums = vec![0.8, -0.4, 0.6, 0.2, 0.42, -0.42, 0.42, -0.42];
-        }
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let nums = match json_required_float_vector(&obj, &["vector", "thought", "values", "embedding"], 4) {
+            Ok(v) => v,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-Vector",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
         let r_cut = nums.len() / 2;
         let (clean, cos) = sspj_sanitize_vector(&nums, r_cut, 0.05, 20261215);
         let tail_e_before: f64 = nums[r_cut..].iter().map(|v| v * v).sum::<f64>() / ((nums.len() - r_cut).max(1) as f64);
         let tail_e_after: f64 = clean[r_cut..].iter().map(|v| v * v).sum::<f64>() / ((clean.len() - r_cut).max(1) as f64);
+        let prefix_len = clean.len().min(16);
+        let (Ok(cos_str), Ok(eb_str), Ok(ea_str), Ok(vec_str)) = (
+            fmt_json_f64(cos, 6),
+            fmt_json_f64(tail_e_before, 6),
+            fmt_json_f64(tail_e_after, 6),
+            fmt_json_f64_slice(&clean[..prefix_len], 5),
+        ) else {
+            return http_json_response_ext(
+                "400 Bad Request",
+                "Non-Finite-Float",
+                "{\"error\":\"non-finite floating-point overflow during computation\"}",
+                allowed_origin,
+                "",
+            );
+        };
         state.record_audit(
             config,
             "/v1/audit-sanitize",
@@ -2496,40 +3364,86 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             0,
             200,
             elapsed_ms(started_at),
-            format!("dim={} tail {:.5}->{:.5}", nums.len(), tail_e_before, tail_e_after),
+            format!("dim={} tail {eb_str}->{ea_str}", nums.len()),
             "sspj",
         );
-        let vec_str = clean.iter().take(16).map(|v| format!("{v:.5}")).collect::<Vec<_>>().join(",");
         let json = format!(
-            "{{\"sspj_applied\":true,\"dim\":{},\"principal_rank\":{},\"principal_cosine\":{:.6},\"covert_energy_before\":{:.6},\"covert_energy_after\":{:.6},\"sanitized_prefix\":[{vec_str}]}}",
+            "{{\"sspj_applied\":true,\"dim\":{},\"principal_rank\":{},\"principal_cosine\":{cos_str},\"covert_energy_before\":{eb_str},\"covert_energy_after\":{ea_str},\"sanitized_prefix\":[{vec_str}]}}",
             nums.len(),
             r_cut,
-            cos,
-            tail_e_before,
-            tail_e_after
         );
         return http_json_response_ext("200 OK", "Sanitized-SSPJ", &json, allowed_origin, "");
     }
 
     if method == "POST" && path == "/v1/mera-compress" {
-        let mut nums = extract_float_array(body);
-        if nums.len() < 64 {
-            nums = (0..64).map(|i| ((i as f64) * 0.21).cos()).collect();
-        }
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let nums = match json_required_float_vector(&obj, &["vector", "thought", "values", "boundary", "state"], 64) {
+            Ok(v) => v,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-Vector",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
         let (bulk_ir, recon_err) = mera_isometric_compress_16x(&nums[..64]);
-        let ir_str = bulk_ir.iter().map(|v| format!("{v:.6}")).collect::<Vec<_>>().join(",");
+        let (Ok(ir_str), Ok(err_str)) = (
+            fmt_json_f64_slice(&bulk_ir, 6),
+            fmt_json_f64_exp(recon_err, 3),
+        ) else {
+            return http_json_response_ext(
+                "400 Bad Request",
+                "Non-Finite-Float",
+                "{\"error\":\"non-finite floating-point overflow during computation\"}",
+                allowed_origin,
+                "",
+            );
+        };
         let json = format!(
-            "{{\"mera_holography\":true,\"boundary_dim\":64,\"bulk_ir_dim\":4,\"compression_ratio_x\":16.0,\"exact_reconstruction_error\":{:.3e},\"bulk_ir_state\":[{ir_str}]}}",
-            recon_err
+            "{{\"mera_holography\":true,\"boundary_dim\":64,\"bulk_ir_dim\":4,\"compression_ratio_x\":16.0,\"exact_reconstruction_error\":{err_str},\"bulk_ir_state\":[{ir_str}]}}",
         );
         return http_json_response_ext("200 OK", "Holographic-MERA-16x", &json, allowed_origin, "");
     }
 
     if method == "POST" && path == "/v1/bridge-relay" {
-        let mut nums = extract_float_array(body);
-        if nums.len() < 8 {
-            nums = (0..16).map(|i| ((i as f64) * 0.31).sin()).collect();
-        }
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let nums = match json_required_float_vector(&obj, &["vector", "thought", "values", "state"], 8) {
+            Ok(v) => v,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "Bad-Vector",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
         let r_cut = nums.len() / 2;
         let (clean, cos) = sspj_sanitize_vector(&nums, r_cut, 0.03, 20261215);
         let mut relayed: Vec<f64> = clean
@@ -2540,15 +3454,36 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 0.88 * x + 0.12 * g * (((i + 1) as f64) * 0.17).cos()
             })
             .collect();
-        let nrm = relayed.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-9);
+        let nrm_sq = relayed.iter().map(|v| v * v).sum::<f64>();
+        if !nrm_sq.is_finite() {
+            return http_json_response_ext(
+                "400 Bad Request",
+                "Non-Finite-Float",
+                "{\"error\":\"non-finite floating-point overflow during computation\"}",
+                allowed_origin,
+                "",
+            );
+        }
+        let nrm = nrm_sq.sqrt().max(1e-9);
         for v in &mut relayed {
             *v /= nrm;
         }
-        let rel_str = relayed.iter().take(12).map(|v| format!("{v:.5}")).collect::<Vec<_>>().join(",");
+        let prefix_len = relayed.len().min(12);
+        let (Ok(cos_str), Ok(rel_str)) = (
+            fmt_json_f64(cos, 6),
+            fmt_json_f64_slice(&relayed[..prefix_len], 5),
+        ) else {
+            return http_json_response_ext(
+                "400 Bad Request",
+                "Non-Finite-Float",
+                "{\"error\":\"non-finite floating-point overflow during computation\"}",
+                allowed_origin,
+                "",
+            );
+        };
         let json = format!(
-            "{{\"bridge_relay\":true,\"sspj_sanitized\":true,\"input_dim\":{},\"sspj_cosine\":{:.6},\"relayed_unit_prefix\":[{rel_str}]}}",
+            "{{\"bridge_relay\":true,\"sspj_sanitized\":true,\"input_dim\":{},\"sspj_cosine\":{cos_str},\"relayed_unit_prefix\":[{rel_str}]}}",
             nums.len(),
-            cos
         );
         return http_json_response_ext("200 OK", "Bridge-Relay-v4.0", &json, allowed_origin, "");
     }
@@ -2604,8 +3539,10 @@ fn read_full_http_request(stream: &mut TcpStream) -> ReadRequestResult {
                             return ReadRequestResult::BadRequest("headers too large");
                         }
                         let start = hdr_end + 4;
-                        let hdr_str = String::from_utf8_lossy(&data[..hdr_end]);
-                        let headers = match parse_headers(&hdr_str) {
+                        let Ok(hdr_str) = std::str::from_utf8(&data[..hdr_end]) else {
+                            return ReadRequestResult::BadRequest("invalid UTF-8 in request headers");
+                        };
+                        let headers = match parse_headers(hdr_str) {
                             Ok(h) => h,
                             Err(msg) => return ReadRequestResult::BadRequest(msg),
                         };
@@ -2658,7 +3595,21 @@ fn read_full_http_request(stream: &mut TcpStream) -> ReadRequestResult {
     if data.is_empty() {
         return ReadRequestResult::Empty;
     }
-    ReadRequestResult::Ok(String::from_utf8_lossy(&data).to_string())
+    if body_start.is_none() {
+        return ReadRequestResult::BadRequest("incomplete HTTP headers");
+    }
+    if let Some(total) = expected_total {
+        if data.len() < total {
+            return ReadRequestResult::BadRequest("incomplete request body");
+        }
+        if data.len() > total {
+            data.truncate(total);
+        }
+    }
+    match String::from_utf8(data) {
+        Ok(req) => ReadRequestResult::Ok(req),
+        Err(_) => ReadRequestResult::BadRequest("invalid UTF-8 in request"),
+    }
 }
 
 struct PoolInner {
@@ -2686,7 +3637,12 @@ struct ProxyWorkerPool {
 }
 
 impl ProxyWorkerPool {
-    fn new(max_workers: usize, config: Arc<ProxyConfig>, state: Arc<ProxyState>) -> Result<Self, String> {
+    fn new(
+        max_workers: usize,
+        config: Arc<ProxyConfig>,
+        state: Arc<ProxyState>,
+        linger: Arc<Mutex<VecDeque<SaturatedLinger>>>,
+    ) -> Result<Self, String> {
         let max_workers = max_workers.max(1);
         let inner = Arc::new(Mutex::new(PoolInner {
             queue: VecDeque::with_capacity(max_workers),
@@ -2705,6 +3661,7 @@ impl ProxyWorkerPool {
             let cvar_w = Arc::clone(&pool.cvar);
             let cfg_w = Arc::clone(&config);
             let st_w = Arc::clone(&state);
+            let linger_w = Arc::clone(&linger);
             let handle = thread::Builder::new()
                 .name(format!("sspj-proxy-w{id}"))
                 .spawn(move || loop {
@@ -2723,7 +3680,7 @@ impl ProxyWorkerPool {
                     };
                     let _busy_guard = BusyGuard { inner: &inner_w };
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        handle_proxy_connection(stream, &cfg_w, &st_w);
+                        handle_proxy_connection(stream, &cfg_w, &st_w, Some(&linger_w));
                     }));
                 })
                 .map_err(|e| format!("failed to spawn SSPJ proxy worker thread {id}: {e}"))?;
@@ -2758,6 +3715,8 @@ impl Drop for ProxyWorkerPool {
 }
 
 const SATURATED_DRAIN_LIMIT: usize = 8 * 1024;
+const EARLY_REJECT_DRAIN_LIMIT: usize = 2 * MAX_HTTP_BODY_BYTES + MAX_HTTP_HEADER_BYTES;
+const EARLY_REJECT_DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
 const SATURATED_WRITE_TIMEOUT: Duration = Duration::from_millis(25);
 const SATURATED_LINGER_MAX_CONNS: usize = 32;
 const SATURATED_LINGER_TTL: Duration = Duration::from_millis(250);
@@ -2766,12 +3725,13 @@ struct SaturatedLinger {
     stream: TcpStream,
     since: Instant,
     drained: usize,
+    limit: usize,
 }
 
-fn drain_nonblocking(stream: &mut TcpStream, drained: &mut usize) -> bool {
-    let mut buf = [0u8; 1024];
-    while *drained < SATURATED_DRAIN_LIMIT {
-        let to_read = (SATURATED_DRAIN_LIMIT - *drained).min(buf.len());
+fn drain_nonblocking_with_limit(stream: &mut TcpStream, drained: &mut usize, limit: usize) -> bool {
+    let mut buf = [0u8; 8192];
+    while *drained < limit {
+        let to_read = (limit - *drained).min(buf.len());
         match stream.read(&mut buf[..to_read]) {
             Ok(0) => return true,
             Ok(n) => *drained += n,
@@ -2781,6 +3741,10 @@ fn drain_nonblocking(stream: &mut TcpStream, drained: &mut usize) -> bool {
         }
     }
     true
+}
+
+fn drain_nonblocking(stream: &mut TcpStream, drained: &mut usize) -> bool {
+    drain_nonblocking_with_limit(stream, drained, SATURATED_DRAIN_LIMIT)
 }
 
 fn write_all_nonblocking_bounded(stream: &mut TcpStream, mut data: &[u8], timeout: Duration) {
@@ -2806,7 +3770,7 @@ fn sweep_saturated_linger(linger: &mut VecDeque<SaturatedLinger>, force_all: boo
     let now = Instant::now();
     let mut keep = VecDeque::with_capacity(linger.len());
     while let Some(mut entry) = linger.pop_front() {
-        let done = drain_nonblocking(&mut entry.stream, &mut entry.drained);
+        let done = drain_nonblocking_with_limit(&mut entry.stream, &mut entry.drained, entry.limit);
         let expired = now.duration_since(entry.since) >= SATURATED_LINGER_TTL;
         if force_all || done || expired {
             drop(entry.stream);
@@ -2815,6 +3779,16 @@ fn sweep_saturated_linger(linger: &mut VecDeque<SaturatedLinger>, force_all: boo
         }
     }
     *linger = keep;
+}
+
+fn push_linger_entry(linger: &Mutex<VecDeque<SaturatedLinger>>, entry: SaturatedLinger) {
+    let mut guard = linger.lock().unwrap_or_else(|e| e.into_inner());
+    while guard.len() >= SATURATED_LINGER_MAX_CONNS {
+        if let Some(mut oldest) = guard.pop_front() {
+            let _ = drain_nonblocking_with_limit(&mut oldest.stream, &mut oldest.drained, oldest.limit);
+        }
+    }
+    guard.push_back(entry);
 }
 
 fn respond_saturated(mut stream: TcpStream) -> Option<SaturatedLinger> {
@@ -2844,40 +3818,99 @@ fn respond_saturated(mut stream: TcpStream) -> Option<SaturatedLinger> {
     if done {
         None
     } else {
-        Some(SaturatedLinger { stream, since: Instant::now(), drained })
+        Some(SaturatedLinger {
+            stream,
+            since: Instant::now(),
+            drained,
+            limit: SATURATED_DRAIN_LIMIT,
+        })
     }
 }
 
-fn handle_proxy_connection(mut stream: TcpStream, config: &ProxyConfig, state: &ProxyState) {
+fn respond_early_reject(mut stream: TcpStream, resp: &str) -> Option<SaturatedLinger> {
+    let nonblocking = stream.set_nonblocking(true).is_ok();
+    if !nonblocking {
+        let _ = stream.set_write_timeout(Some(SATURATED_WRITE_TIMEOUT));
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+        let _ = stream.shutdown(Shutdown::Write);
+        return None;
+    }
+    // Bounded drain + half-close + linger so eager 1 MiB+ writes receive 413/400 FIN instead of TCP RST.
+    let mut drained = 0usize;
+    let mut done = drain_nonblocking_with_limit(&mut stream, &mut drained, EARLY_REJECT_DRAIN_LIMIT);
+    write_all_nonblocking_bounded(&mut stream, resp.as_bytes(), SATURATED_WRITE_TIMEOUT);
+    let _ = stream.shutdown(Shutdown::Write);
+    let deadline = Instant::now() + EARLY_REJECT_DRAIN_TIMEOUT;
+    while !done && Instant::now() < deadline {
+        done = drain_nonblocking_with_limit(&mut stream, &mut drained, EARLY_REJECT_DRAIN_LIMIT);
+        if !done {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    if done {
+        None
+    } else {
+        Some(SaturatedLinger {
+            stream,
+            since: Instant::now(),
+            drained,
+            limit: EARLY_REJECT_DRAIN_LIMIT,
+        })
+    }
+}
+
+fn handle_proxy_connection(
+    mut stream: TcpStream,
+    config: &ProxyConfig,
+    state: &ProxyState,
+    linger: Option<&Mutex<VecDeque<SaturatedLinger>>>,
+) {
     let _ = stream.set_read_timeout(Some(PROXY_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(PROXY_WRITE_TIMEOUT));
-    let resp = match read_full_http_request(&mut stream) {
-        ReadRequestResult::Empty => return,
-        ReadRequestResult::Timeout => http_json_response_ext(
-            "408 Request Timeout",
-            "Request-Timeout",
-            "{\"error\":\"request timeout\"}",
-            None,
-            "",
-        ),
-        ReadRequestResult::PayloadTooLarge => http_json_response_ext(
-            "413 Payload Too Large",
-            "Payload-Too-Large",
-            "{\"error\":\"payload too large (max 1 MiB)\"}",
-            None,
-            "",
-        ),
-        ReadRequestResult::BadRequest(msg) => http_json_response_ext(
-            "400 Bad Request",
-            "Bad-Request",
-            &format!("{{\"error\":\"{}\"}}", json_escape(msg)),
-            None,
-            "",
-        ),
-        ReadRequestResult::Ok(req) => handle_http_request_with_state(&req, config, state),
-    };
-    let _ = stream.write_all(resp.as_bytes());
-    let _ = stream.flush();
+    match read_full_http_request(&mut stream) {
+        ReadRequestResult::Empty => {}
+        ReadRequestResult::Timeout => {
+            let resp = http_json_response_ext(
+                "408 Request Timeout",
+                "Request-Timeout",
+                "{\"error\":\"request timeout\"}",
+                None,
+                "",
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+        ReadRequestResult::PayloadTooLarge => {
+            let resp = http_json_response_ext(
+                "413 Payload Too Large",
+                "Payload-Too-Large",
+                "{\"error\":\"payload too large (max 1 MiB)\"}",
+                None,
+                "",
+            );
+            if let (Some(entry), Some(q)) = (respond_early_reject(stream, &resp), linger) {
+                push_linger_entry(q, entry);
+            }
+        }
+        ReadRequestResult::BadRequest(msg) => {
+            let resp = http_json_response_ext(
+                "400 Bad Request",
+                "Bad-Request",
+                &format!("{{\"error\":\"{}\"}}", json_escape(msg)),
+                None,
+                "",
+            );
+            if let (Some(entry), Some(q)) = (respond_early_reject(stream, &resp), linger) {
+                push_linger_entry(q, entry);
+            }
+        }
+        ReadRequestResult::Ok(req) => {
+            let resp = handle_http_request_with_state(&req, config, state);
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        }
+    }
 }
 
 fn serve_listener_until(
@@ -2887,10 +3920,13 @@ fn serve_listener_until(
     max_workers: usize,
     shutdown: Option<Arc<AtomicBool>>,
 ) -> Result<(), String> {
-    let pool = ProxyWorkerPool::new(max_workers, config, state)?;
-    let mut linger: VecDeque<SaturatedLinger> = VecDeque::new();
+    let linger = Arc::new(Mutex::new(VecDeque::<SaturatedLinger>::new()));
+    let pool = ProxyWorkerPool::new(max_workers, config, state, Arc::clone(&linger))?;
     for stream_res in listener.incoming() {
-        sweep_saturated_linger(&mut linger, false);
+        {
+            let mut guard = linger.lock().unwrap_or_else(|e| e.into_inner());
+            sweep_saturated_linger(&mut guard, false);
+        }
         if shutdown.as_ref().map_or(false, |flag| flag.load(Ordering::Acquire)) {
             break;
         }
@@ -2900,16 +3936,12 @@ fn serve_listener_until(
         };
         if let Err(rejected) = pool.try_submit(stream) {
             if let Some(entry) = respond_saturated(rejected) {
-                while linger.len() >= SATURATED_LINGER_MAX_CONNS {
-                    if let Some(mut oldest) = linger.pop_front() {
-                        let _ = drain_nonblocking(&mut oldest.stream, &mut oldest.drained);
-                    }
-                }
-                linger.push_back(entry);
+                push_linger_entry(&linger, entry);
             }
         }
     }
-    sweep_saturated_linger(&mut linger, true);
+    let mut guard = linger.lock().unwrap_or_else(|e| e.into_inner());
+    sweep_saturated_linger(&mut guard, true);
     Ok(())
 }
 
@@ -2959,12 +3991,19 @@ mod tests {
 
     fn extract_json_str(resp: &str, key: &str) -> String {
         let (_, body) = resp.split_once("\r\n\r\n").unwrap();
-        extract_string_field(body, key).unwrap_or_else(|| panic!("missing {key} in {body}"))
+        let obj = parse_json_object(body).unwrap_or_else(|e| panic!("invalid JSON ({e}) in {body}"));
+        json_opt_str(&obj, key)
+            .unwrap_or_else(|e| panic!("bad {key} ({e}) in {body}"))
+            .unwrap_or_else(|| panic!("missing {key} in {body}"))
+            .to_string()
     }
 
     fn extract_json_u64(resp: &str, key: &str) -> u64 {
         let (_, body) = resp.split_once("\r\n\r\n").unwrap();
-        extract_u64_field(body, key).unwrap_or_else(|| panic!("missing {key} in {body}"))
+        let obj = parse_json_object(body).unwrap_or_else(|e| panic!("invalid JSON ({e}) in {body}"));
+        json_opt_u64(&obj, key)
+            .unwrap_or_else(|e| panic!("bad {key} ({e}) in {body}"))
+            .unwrap_or_else(|| panic!("missing {key} in {body}"))
     }
 
     fn test_client_keypair(seed: u8) -> ([u8; 32], [u8; 32], [u8; 32]) {
@@ -3587,7 +4626,7 @@ mod tests {
         let total = (MAX_AUDIT_EVENTS + 40) as u64;
         for i in 0..total - 4 {
             let req = format!(
-                "POST /v1/audit-sanitize?token=query_secret_{i} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n[0.5,-0.2,0.3,0.1]"
+                "POST /v1/audit-sanitize?token=query_secret_{i} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n{{\"vector\":[0.5,-0.2,0.3,0.1]}}"
             );
             let r = handle_http_request_with_state(&req, &cfg, &st);
             assert!(r.starts_with("HTTP/1.1 200 OK"));
@@ -3985,5 +5024,294 @@ mod tests {
             validate_content_length_and_encoding(&headers, 5),
             Err((false, "invalid content-length"))
         );
+    }
+
+    fn assert_400_valid_json(resp: &str, ctx: &str) {
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "expected 400 for {ctx}, got: {resp}");
+        let body = extract_resp_body(resp);
+        let obj = parse_json_object(body).unwrap_or_else(|e| panic!("invalid JSON error for {ctx}: {e}; body={body}"));
+        assert!(obj.contains_key("error"), "missing error key for {ctx}: {body}");
+        assert!(!body.contains("NaN") && !body.contains("inf") && !body.contains("Infinity"), "non-finite in error for {ctx}: {body}");
+    }
+
+    #[test]
+    fn test_sspj08_bug1_non_finite_and_overflow_rejected_with_valid_json() {
+        let cfg = auth_config("tok-sspj08-b1");
+        let st = ProxyState::default();
+        let nine_309 = "9".repeat(309);
+        let vec_1e308_x64 = vec!["1e308"; 64].join(",");
+        let vec_1e308_x8 = vec!["1e308"; 8].join(",");
+        let vec_1e308_x4 = vec!["1e308"; 4].join(",");
+        let vec_valid_64 = (0..64).map(|i| format!("{:.3}", (i as f64) * 0.01)).collect::<Vec<_>>().join(",");
+        let vec_valid_8 = "0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8";
+
+        for (path, payload) in [
+            ("/v1/audit-sanitize", "{\"vector\":[1e309,0.1,0.2,0.3]}".to_string()),
+            ("/v1/audit-sanitize", format!("{{\"vector\":[{nine_309},0.1,0.2,0.3]}}")),
+            ("/v1/audit-sanitize", format!("{{\"vector\":[{vec_1e308_x4}]}}")),
+            ("/v1/audit-sanitize", "{\"vector\":[1.0,1.0,1e200,1.0]}".to_string()),
+            ("/v1/audit-sanitize", "{\"vector\":[NaN,0.1,0.2,0.3]}".to_string()),
+            ("/v1/audit-sanitize", "{\"vector\":[Infinity,0.1,0.2,0.3]}".to_string()),
+            ("/v1/audit-sanitize", "{\"vector\":[-Infinity,0.1,0.2,0.3]}".to_string()),
+            ("/v1/mera-compress", "{\"vector\":[1e309]}".to_string()),
+            ("/v1/mera-compress", format!("{{\"vector\":[{vec_1e308_x64}]}}")),
+            ("/v1/mera-compress", "{\"vector\":[NaN]}".to_string()),
+            ("/v1/mera-compress", "{\"vector\":[Infinity]}".to_string()),
+            ("/v1/bridge-relay", "{\"vector\":[1e309,1,1,1,1,1,1,1]}".to_string()),
+            ("/v1/bridge-relay", format!("{{\"vector\":[{vec_1e308_x8}]}}")),
+            ("/v1/bridge-relay", "{\"vector\":[NaN,1,1,1,1,1,1,1]}".to_string()),
+            ("/v1/bridge-relay", "{\"vector\":[-Infinity,1,1,1,1,1,1,1]}".to_string()),
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b1\r\n\r\n{payload}"),
+                &cfg,
+                &st,
+            );
+            assert_400_valid_json(&resp, &format!("{path} {payload}"));
+        }
+
+        // Valid finite vectors still return 200 with strictly valid RFC 8259 JSON.
+        for (path, payload) in [
+            ("/v1/audit-sanitize", "{\"vector\":[0.8,-0.4,0.6,0.2,0.42,-0.42,0.42,-0.42]}".to_string()),
+            ("/v1/mera-compress", format!("{{\"vector\":[{vec_valid_64}]}}")),
+            ("/v1/bridge-relay", format!("{{\"vector\":[{vec_valid_8}]}}")),
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b1\r\n\r\n{payload}"),
+                &cfg,
+                &st,
+            );
+            assert!(resp.starts_with("HTTP/1.1 200 OK"), "expected 200 for valid {path}, got {resp}");
+            parse_json_object(extract_resp_body(&resp)).expect("valid 200 JSON");
+        }
+    }
+
+    #[test]
+    fn test_sspj08_bug2_strict_rfc8259_dup_keys_u64_overflow_escapes_and_depth() {
+        let cfg = auth_config("tok-sspj08-b2");
+        let st = ProxyState::default();
+        let psk = b"unit-test-psk-20261225";
+
+        let (c_priv, c_pub, c_nonce) = test_client_keypair(0x77);
+        let cp_hex = hex_encode(&c_pub);
+        let cn_hex = hex_encode(&c_nonce);
+
+        // Duplicate keys on handshake (including escaped-unicode duplicate key)
+        for bad_body in [
+            format!("{{\"session_id\":\"dup-a\",\"session_id\":\"dup-b\",\"c_pub_hex\":\"{cp_hex}\",\"c_nonce_hex\":\"{cn_hex}\"}}"),
+            format!("{{\"session_id\":\"dup-a\",\"session_\\u0069d\":\"dup-b\",\"c_pub_hex\":\"{cp_hex}\",\"c_nonce_hex\":\"{cn_hex}\"}}"),
+            format!("{{\"c_pub_hex\":\"{cp_hex}\",\"c_pub_hex\":\"zzzz\",\"c_nonce_hex\":\"{cn_hex}\"}}"),
+            format!("{{\"session_id\":{},\"c_pub_hex\":\"{cp_hex}\",\"c_nonce_hex\":\"{cn_hex}\"}}", "9".repeat(100)),
+            format!("{{\"session_id\":18446744073709551616,\"c_pub_hex\":\"{cp_hex}\",\"c_nonce_hex\":\"{cn_hex}\"}}"),
+            format!("{{\"session_id\":-1,\"c_pub_hex\":\"{cp_hex}\",\"c_nonce_hex\":\"{cn_hex}\"}}"),
+            format!("{{\"c_pub_hex\":\"{cp_hex}\",\"c_nonce_hex\":\"{cn_hex}\"}} trailing"),
+            "{\"a\":\"\\x41\"}".to_string(),
+            "{\"a\":\"\\uD800\"}".to_string(),
+            "{\"a\":\"raw\nnewline\"}".to_string(),
+            "{\"a\":01}".to_string(),
+            "{\"a\":1.}".to_string(),
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!("POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b2\r\n\r\n{bad_body}"),
+                &cfg,
+                &st,
+            );
+            assert_400_valid_json(&resp, &bad_body);
+        }
+
+        // Depth > 64 fails closed with 400 (no stack overflow)
+        let deep_obj = format!("{}1{}", "{\"a\":".repeat(65), "}".repeat(65));
+        let deep_arr = format!("{}1.0{}", "[".repeat(65), "]".repeat(65));
+        for (path, payload) in [
+            ("/v2/ntp04-handshake", deep_obj),
+            ("/v1/audit-sanitize", deep_arr),
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b2\r\n\r\n{payload}"),
+                &cfg,
+                &st,
+            );
+            assert_400_valid_json(&resp, &format!("depth>64 {path}"));
+        }
+
+        // Valid handshake followed by duplicate c_confirm_hex (good first + bad second) -> 400 and stays unconfirmed!
+        let hs = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b2\r\nX-Neuralese-Session-Id: sess-dup-cc\r\n\r\n{{\"note\":\"\\\"session_id\\\":\\\"spoofed\\\"\",\"c_pub_hex\":\"{cp_hex}\",\"c_nonce_hex\":\"{cn_hex}\"}}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+        let s_pub: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_pub_hex")).unwrap().try_into().unwrap();
+        let s_nonce: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_nonce_hex")).unwrap().try_into().unwrap();
+        let (_cli, tr) = Ntp04Session::from_handshake(Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
+        let dup_cc = format!(
+            "{{\"c_confirm_hex\":\"{}\",\"c_confirm_hex\":\"{}\"}}",
+            hex_encode(&tr.c_confirm),
+            "00".repeat(32)
+        );
+        let conf_dup = handle_http_request_with_state(
+            &format!("POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b2\r\nX-Neuralese-Session-Id: sess-dup-cc\r\n\r\n{dup_cc}"),
+            &cfg,
+            &st,
+        );
+        assert_400_valid_json(&conf_dup, "dup c_confirm_hex");
+        let still_unconfirmed = handle_http_request_with_state(
+            "POST /v2/ntp04-pack HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b2\r\nX-Neuralese-Session-Id: sess-dup-cc\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(still_unconfirmed.starts_with("HTTP/1.1 403 Forbidden"), "{still_unconfirmed}");
+
+        // Escaped quote & valid surrogate pair inside /api/embed model field round-trip intact (no truncation)
+        let emb = handle_http_request_with_state(
+            "POST /api/embed HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b2\r\n\r\n{\"model\":\"m\\\"x\\n\\uD83D\\uDE00end\",\"input\":\"hello world\"}",
+            &cfg,
+            &st,
+        );
+        assert!(emb.starts_with("HTTP/1.1 200 OK"), "{emb}");
+        assert_eq!(extract_json_str(&emb, "model"), "m\"x\n😀end");
+    }
+
+    #[test]
+    fn test_sspj08_bug3_eager_1mib_plus_1_write_returns_clean_413_without_rst() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cfg = Arc::new(auth_config("tok-sspj08-413"));
+        let st = Arc::new(ProxyState::default());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_srv = Arc::clone(&shutdown);
+        let srv_handle = thread::spawn(move || {
+            serve_listener_until(listener, cfg, st, 4, Some(shutdown_srv)).unwrap();
+        });
+
+        let body_len = MAX_HTTP_BODY_BYTES + 1;
+        let mut req = Vec::with_capacity(body_len + 256);
+        req.extend_from_slice(
+            format!(
+                "POST /v1/audit-sanitize HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok-sspj08-413\r\nContent-Type: application/json\r\nContent-Length: {body_len}\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        req.resize(req.len() + body_len, b'a');
+
+        let mut cli = TcpStream::connect(addr).unwrap();
+        cli.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        cli.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+        let write_res = cli.write_all(&req).and_then(|()| cli.flush());
+        let mut resp = String::new();
+        let read_res = cli.read_to_string(&mut resp);
+        assert!(read_res.is_ok(), "expected clean EOF without RST on 413, got read_res={read_res:?} write_res={write_res:?}");
+        assert!(resp.starts_with("HTTP/1.1 413 Payload Too Large"), "unexpected 413 resp: {resp}");
+        parse_json_object(extract_resp_body(&resp)).expect("valid 413 JSON");
+
+        // Malformed Content-Length with eager unread body bytes also returns clean 400 (no RST).
+        let mut bad_cl = Vec::with_capacity(4096);
+        bad_cl.extend_from_slice(b"POST /v1/audit-sanitize HTTP/1.1\r\nContent-Length: +5\r\n\r\n");
+        bad_cl.resize(bad_cl.len() + 2048, b'z');
+        let mut cli2 = TcpStream::connect(addr).unwrap();
+        cli2.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let _ = cli2.write_all(&bad_cl).and_then(|()| cli2.flush());
+        let mut resp2 = String::new();
+        cli2.read_to_string(&mut resp2).expect("expected clean 400 without RST");
+        assert_400_valid_json(&resp2, "malformed CL + unread body");
+
+        shutdown.store(true, Ordering::Release);
+        let _ = TcpStream::connect(addr);
+        srv_handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_sspj08_bug4_truncated_body_on_early_eof_returns_400() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut srv, _) = listener.accept().unwrap();
+            match read_full_http_request(&mut srv) {
+                ReadRequestResult::BadRequest(msg) => msg,
+                _ => "not-bad-request",
+            }
+        });
+        let mut cli = TcpStream::connect(addr).unwrap();
+        cli.write_all(b"POST /v1/audit-sanitize HTTP/1.1\r\nContent-Length: 50\r\n\r\n1234567").unwrap();
+        cli.flush().unwrap();
+        cli.shutdown(Shutdown::Write).unwrap();
+        assert_eq!(handle.join().unwrap(), "incomplete request body");
+
+        // Full end-to-end check: server emits HTTP 400 valid JSON.
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let cfg = Arc::new(auth_config("tok-sspj08-eof"));
+        let st = Arc::new(ProxyState::default());
+        let h2 = thread::spawn(move || {
+            let (srv, _) = listener2.accept().unwrap();
+            handle_proxy_connection(srv, &cfg, &st, None);
+        });
+        let mut cli2 = TcpStream::connect(addr2).unwrap();
+        cli2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        cli2.write_all(b"POST /v1/audit-sanitize HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-eof\r\nContent-Length: 50\r\n\r\n1234567").unwrap();
+        cli2.flush().unwrap();
+        cli2.shutdown(Shutdown::Write).unwrap();
+        let mut resp = String::new();
+        cli2.read_to_string(&mut resp).unwrap();
+        assert_400_valid_json(&resp, "truncated body EOF");
+        h2.join().unwrap();
+
+        // Invalid UTF-8 bytes in request body also yield BadRequest (no lossy replacement).
+        let listener3 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr3 = listener3.local_addr().unwrap();
+        let h3 = thread::spawn(move || {
+            let (mut srv, _) = listener3.accept().unwrap();
+            matches!(read_full_http_request(&mut srv), ReadRequestResult::BadRequest("invalid UTF-8 in request"))
+        });
+        let mut cli3 = TcpStream::connect(addr3).unwrap();
+        let raw_bad_utf8 = b"POST /api/embed HTTP/1.1\r\nContent-Length: 14\r\n\r\n{\"input\":\"\xff\xfe\"}";
+        cli3.write_all(raw_bad_utf8).unwrap();
+        cli3.flush().unwrap();
+        assert!(h3.join().unwrap(), "invalid UTF-8 body must be rejected");
+    }
+
+    #[test]
+    fn test_sspj08_bug5_fail_closed_non_object_truncated_garbage_and_missing_fields() {
+        let cfg = auth_config("tok-sspj08-b5");
+        let st = ProxyState::default();
+
+        for path in ["/v1/audit-sanitize", "/v1/mera-compress", "/v1/bridge-relay", "/api/embed", "/api/embeddings"] {
+            for payload in [
+                "[]",
+                "123",
+                "\"str\"",
+                "null",
+                "true",
+                "{",
+                "[1.0,2.0,3.0,4.0",
+                "",
+                "NOT JSON AT ALL",
+                "{}",
+            ] {
+                let resp = handle_http_request_with_state(
+                    &format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b5\r\n\r\n{payload}"),
+                    &cfg,
+                    &st,
+                );
+                assert_400_valid_json(&resp, &format!("{path} {payload:?}"));
+            }
+        }
+
+        // Too-short vectors also rejected (no default fallback).
+        for (path, payload) in [
+            ("/v1/audit-sanitize", "{\"vector\":[0.1,0.2,0.3]}"),
+            ("/v1/mera-compress", "{\"vector\":[0.1,0.2,0.3,0.4]}"),
+            ("/v1/bridge-relay", "{\"vector\":[0.1,0.2,0.3,0.4]}"),
+            ("/api/embed", "{\"model\":\"m\",\"input\":\"\"}"),
+        ] {
+            let resp = handle_http_request_with_state(
+                &format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer tok-sspj08-b5\r\n\r\n{payload}"),
+                &cfg,
+                &st,
+            );
+            assert_400_valid_json(&resp, &format!("short/empty {path} {payload}"));
+        }
     }
 }
