@@ -28,6 +28,7 @@ from .ntp2 import (
     FLAG_TOPOS_SHEAF,
     MASK64,
     NTP2_MAGIC,
+    SENDER_CLAIMED_WITNESS,
     mera_isometric_compress_16x,
     sspj_sanitize_vector,
 )
@@ -168,7 +169,7 @@ class Ntp03UnpackedFrame:
     seq_nonce: int
     basis_id: int
     phase_commit: int
-    certified_10layer_mask: int
+    claimed_10layer_mask: int
     chsh_x10000: int
     heyting_triples: int
     bulk_ir_state: Tuple[float, float, float, float]
@@ -192,7 +193,7 @@ def ntp03_pack_frame(
     basis_id = compute_basis_id(basis_descriptor)
     keys = derive_ntp03_subkeys(ikm, kid, basis_id)
     flags = FLAG_SSPJ | FLAG_LINDBLAD | FLAG_MERA_16X | FLAG_TOPOS_SHEAF | FLAG_SPLIT_PRIVACY
-    witness = 0x03FF | (14142 << 16) | (729 << 32)
+    witness = SENDER_CLAIMED_WITNESS
     aad = struct.pack(
         "<4sBBHHHQQQQ",
         NTP2_MAGIC, NTP03_WIRE_VERSION, flags, kid & 0xFFFF, 64, 4,
@@ -241,7 +242,7 @@ def ntp03_verify_and_unpack(
         raise ValueError("NTP v0.3 reserved witness bits non-zero")
     mask10, chsh, heyting = witness & 0x03FF, (witness >> 16) & 0xFFFF, (witness >> 32) & 0xFFFF
     if mask10 != 0x03FF or chsh > 20000 or heyting != 729:
-        raise ValueError("NTP v0.3 attestation policy violation")
+        raise ValueError("NTP v0.3 sender-claimed witness compatibility policy violation (not remote attestation)")
     floats = struct.unpack("<4f", pt)
     for idx, val in enumerate(floats):
         if not math.isfinite(val):
@@ -250,7 +251,7 @@ def ntp03_verify_and_unpack(
         replay_window.accept(seq_nonce)
     return Ntp03UnpackedFrame(
         version=version, flags=flags, kid=kid, seq_nonce=seq_nonce, basis_id=basis_id,
-        phase_commit=phase_commit, certified_10layer_mask=mask10, chsh_x10000=chsh,
+        phase_commit=phase_commit, claimed_10layer_mask=mask10, chsh_x10000=chsh,
         heyting_triples=heyting, bulk_ir_state=(floats[0], floats[1], floats[2], floats[3]),
     )
 

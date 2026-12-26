@@ -18,7 +18,7 @@ use crate::decalogy_ext::mera_isometric_compress_16x;
 use crate::heptalogy_pipeline::sspj_sanitize_vector;
 use crate::ntp2_protocol::{
     hex_decode, hex_encode, FLAG_LINDBLAD, FLAG_MERA_16X, FLAG_RESERVED_MASK, FLAG_SPLIT_PRIVACY, FLAG_SSPJ,
-    FLAG_TOPOS_SHEAF, NTP2_MAGIC,
+    FLAG_TOPOS_SHEAF, NTP2_MAGIC, SENDER_CLAIMED_WITNESS,
 };
 use crate::ntp_v02::{compute_basis_id, hmac_sha256, sha256, Ntp02ReplayWindow};
 use crate::ntp_v03::{chacha20_poly1305_open, chacha20_poly1305_seal, hkdf_expand_sha256, hkdf_extract_sha256};
@@ -103,7 +103,7 @@ pub struct Ntp04UnpackedFrame {
     pub seq: u64,
     pub basis_id: u64,
     pub phase_commit: u64,
-    pub certified_10layer_mask: u16,
+    pub claimed_10layer_mask: u16,
     pub chsh_x10000: u16,
     pub heyting_triples: u16,
     pub bulk_ir_state: [f32; 4],
@@ -503,7 +503,7 @@ impl Ntp04Session {
         let phase_commit = derive_phase_commit(&sanitized, &self.send_keys.commit_key);
 
         let flags = FLAG_SSPJ | FLAG_LINDBLAD | FLAG_MERA_16X | FLAG_TOPOS_SHEAF | FLAG_SPLIT_PRIVACY;
-        let witness: u64 = (0x03FF_u64) | (14142_u64 << 16) | (729_u64 << 32);
+        let witness = SENDER_CLAIMED_WITNESS;
 
         let mut aad = Vec::with_capacity(44);
         aad.extend_from_slice(&NTP2_MAGIC);
@@ -599,7 +599,7 @@ impl Ntp04Session {
         let chsh_x10000 = ((witness >> 16) & 0xFFFF) as u16;
         let heyting = ((witness >> 32) & 0xFFFF) as u16;
         if mask10 != 0x03FF || chsh_x10000 > 20000 || heyting != 729 {
-            return Err("NTP v0.4 attestation policy violation".to_string());
+            return Err("NTP v0.4 sender-claimed witness compatibility policy violation (not remote attestation)".to_string());
         }
 
         let mut bulk_ir_state = [0.0f32; 4];
@@ -621,7 +621,7 @@ impl Ntp04Session {
             seq,
             basis_id,
             phase_commit,
-            certified_10layer_mask: mask10,
+            claimed_10layer_mask: mask10,
             chsh_x10000,
             heyting_triples: heyting,
             bulk_ir_state,

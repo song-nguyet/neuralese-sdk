@@ -20,6 +20,7 @@ from .ntp2 import (
     FLAG_TOPOS_SHEAF,
     MASK64,
     NTP2_MAGIC,
+    SENDER_CLAIMED_WITNESS,
     mera_isometric_compress_16x,
     sspj_sanitize_vector,
 )
@@ -41,7 +42,7 @@ class Ntp02UnpackedFrame:
     seq_nonce: int
     basis_id: int
     phase_commit: int
-    certified_10layer_mask: int
+    claimed_10layer_mask: int
     chsh_x10000: int
     heyting_triples: int
     bulk_ir_state: Tuple[float, float, float, float]
@@ -127,7 +128,7 @@ def ntp02_pack_frame(
     phase_commit = _compute_phase_commit(sanitized, key)
 
     flags = FLAG_SSPJ | FLAG_LINDBLAD | FLAG_MERA_16X | FLAG_TOPOS_SHEAF | FLAG_SPLIT_PRIVACY
-    witness = 0x03FF | (14142 << 16) | (729 << 32)
+    witness = SENDER_CLAIMED_WITNESS
 
     body60 = struct.pack(
         "<4sBBHHHQQQQ4f",
@@ -199,7 +200,7 @@ def ntp02_verify_and_unpack(
     chsh_x10000 = (witness >> 16) & 0xFFFF
     heyting = (witness >> 32) & 0xFFFF
     if mask10 != 0x03FF or chsh_x10000 > 20000 or heyting != 729:
-        raise ValueError("NTP v0.2 attestation policy violation")
+        raise ValueError("NTP v0.2 sender-claimed witness compatibility policy violation (not remote attestation)")
 
     floats = struct.unpack("<4f", frame[44:60])
     for idx, val in enumerate(floats):
@@ -218,7 +219,7 @@ def ntp02_verify_and_unpack(
         seq_nonce=seq_nonce,
         basis_id=basis_id,
         phase_commit=phase_commit,
-        certified_10layer_mask=mask10,
+        claimed_10layer_mask=mask10,
         chsh_x10000=chsh_x10000,
         heyting_triples=heyting,
         bulk_ir_state=(floats[0], floats[1], floats[2], floats[3]),

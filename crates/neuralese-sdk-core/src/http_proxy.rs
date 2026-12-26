@@ -2035,8 +2035,8 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     "verify_ok",
                 );
                 let json = format!(
-                    "{{\"ntp02_verified\":true,\"kid\":{},\"seq_nonce\":{},\"basis_id\":\"0x{:016x}\",\"phase_commit\":\"0x{:016x}\",\"certified_10layer_mask\":\"0x{:04x}\",\"bulk_ir_state\":[{ir}]}}",
-                    unp.kid, unp.seq_nonce, unp.basis_id, unp.phase_commit, unp.certified_10layer_mask
+                    "{{\"ntp02_verified\":true,\"kid\":{},\"seq_nonce\":{},\"basis_id\":\"0x{:016x}\",\"phase_commit\":\"0x{:016x}\",\"claimed_10layer_mask\":\"0x{:04x}\",\"witness_semantics\":\"sender_claim_not_remote_attestation\",\"bulk_ir_state\":[{ir}]}}",
+                    unp.kid, unp.seq_nonce, unp.basis_id, unp.phase_commit, unp.claimed_10layer_mask
                 );
                 return http_json_response_ext("200 OK", "NTPv0.2-Verified", &json, allowed_origin, "");
             }
@@ -2965,7 +2965,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 state.record_audit(
                     config,
                     "/v2/ntp2-verify-unpack",
-                    "VERIFIED_0x03FF",
+                    "VERIFIED_FRAME_CLAIM_0x03FF",
                     52,
                     0,
                     200,
@@ -2974,10 +2974,10 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     "verify_ok",
                 );
                 let json = format!(
-                    "{{\"ntp2_verified\":true,\"boundary_dim\":{},\"bulk_ir_dim\":{},\"certified_10layer_mask\":\"0x{:04x}\",\"post_lindblad_chsh\":{chsh_str},\"heyting_triples\":{},\"zk_phase_tag\":\"ntp1-zk://{:016x}\",\"bulk_ir_state\":[{ir}]}}",
+                    "{{\"ntp2_verified\":true,\"boundary_dim\":{},\"bulk_ir_dim\":{},\"claimed_10layer_mask\":\"0x{:04x}\",\"witness_semantics\":\"sender_claim_not_remote_attestation\",\"post_lindblad_chsh\":{chsh_str},\"heyting_triples\":{},\"zk_phase_tag\":\"ntp1-zk://{:016x}\",\"zk_label_note\":\"legacy_keyed_phase_commit_not_zero_knowledge\",\"bulk_ir_state\":[{ir}]}}",
                     unp.boundary_dim,
                     unp.bulk_ir_dim,
-                    unp.certified_10layer_mask,
+                    unp.claimed_10layer_mask,
                     unp.heyting_triples,
                     unp.zk_phase_tag
                 );
@@ -3081,10 +3081,10 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     "verify_ok",
                 );
                 let json = format!(
-                    "{{\"relay_ok\":true,\"mode\":\"no-cloud-lan\",\"ntp2_wire_bytes\":{},\"raw_f32_bytes\":256,\"text_utf8_bytes\":{},\"vs_raw_reduction_x\":{red_x},\"certified_10layer_mask\":\"0x{:04x}\",\"frame_hex\":\"{}\",\"bulk_ir_state\":[{ir}]}}",
+                    "{{\"relay_ok\":true,\"mode\":\"no-cloud-lan\",\"ntp2_wire_bytes\":{},\"raw_f32_bytes\":256,\"text_utf8_bytes\":{},\"vs_raw_reduction_x\":{red_x},\"claimed_10layer_mask\":\"0x{:04x}\",\"witness_semantics\":\"sender_claim_not_remote_attestation\",\"frame_hex\":\"{}\",\"bulk_ir_state\":[{ir}]}}",
                     frame.len(),
                     text_utf8_bytes,
-                    unp.certified_10layer_mask,
+                    unp.claimed_10layer_mask,
                     hex_encode(&frame)
                 );
                 return http_json_response_ext("200 OK", "NTP/2-LAN-Relay", &json, allowed_origin, "");
