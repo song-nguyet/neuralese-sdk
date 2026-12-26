@@ -24,17 +24,19 @@
 //!   - `SSPJ-06`: Server enforces constant-time `c_confirm` verification via `POST /v2/ntp04-confirm` before activating `NTP v0.4` sessions (`403` on missing/wrong/unconfirmed).
 //!   - `SSPJ-07`: Rejects `..`/`%2e%2e`/backslash paths and blocks unmatched routes (`404`; no wildcard Ollama forwarding).
 //!   - `SSPJ-08`: Rejects `Transfer-Encoding`, bad/conflicting `Content-Length`, and bodies > 1 MiB (`413`).
+//!   - `SSPJ-09`: Bounded stdlib worker pool (`MAX_PROXY_WORKERS = 16`, `503` on saturation) + short read/write timeouts and 3s request deadline.
 //!   - `GAP-09`: Auth-protected `POST /v1/control/halt` (no rearm) + redacted `GET /v1/audit-log?format=jsonl` (`proto-agi-trace/1.0`, capped 500 entries, `?since=` cursor + `X-Audit-Cursor`).
 //!   - `NTP-04`: Refuses unauthenticated `auth_mode=0x00` handshakes unless `NEURALESE_DEV_MODE=1`.
 //!   - `NTP-05`: Persists replay/counter state atomically (`0o600` + `fsync` + `rename`) when `NEURALESE_COUNTER_STATE_PATH` is set.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::decalogy_ext::mera_isometric_compress_16x;
@@ -55,6 +57,10 @@ const MAX_AUDIT_DETAIL_BYTES: usize = 200;
 const MAX_HALT_REASON_BYTES: usize = 200;
 const MAX_HTTP_HEADER_BYTES: usize = 16_384;
 const MAX_HTTP_BODY_BYTES: usize = 1_048_576;
+pub const MAX_PROXY_WORKERS: usize = 16;
+const PROXY_READ_TIMEOUT: Duration = Duration::from_secs(2);
+const PROXY_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+const PROXY_REQUEST_DEADLINE: Duration = Duration::from_secs(3);
 const TRACE_SCHEMA_VERSION: &str = "proto-agi-trace/1.0";
 
 /// Runtime security policy for the SSPJ Firewall Proxy.
@@ -954,6 +960,9 @@ fn validate_content_length_and_encoding(headers: &[(&str, &str)], body_len: usiz
             return Err((false, "transfer-encoding not supported"));
         }
         if k.eq_ignore_ascii_case("content-length") {
+            if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+                return Err((false, "invalid content-length"));
+            }
             let parsed = v.parse::<usize>().map_err(|_| (false, "invalid content-length"))?;
             if let Some(prev) = content_len {
                 if prev != parsed {
@@ -2558,18 +2567,33 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
 enum ReadRequestResult {
     Empty,
     Ok(String),
+    Timeout,
     PayloadTooLarge,
     BadRequest(&'static str),
 }
 
 fn read_full_http_request(stream: &mut TcpStream) -> ReadRequestResult {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(PROXY_READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(PROXY_WRITE_TIMEOUT));
+    let deadline = Instant::now() + PROXY_REQUEST_DEADLINE;
     let mut data: Vec<u8> = Vec::with_capacity(4096);
     let mut chunk = [0u8; 8192];
     let mut body_start: Option<usize> = None;
     let mut expected_total: Option<usize> = None;
 
     loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return if data.is_empty() {
+                ReadRequestResult::Empty
+            } else {
+                ReadRequestResult::Timeout
+            };
+        }
+        if remaining < PROXY_READ_TIMEOUT {
+            let _ = stream.set_read_timeout(Some(remaining));
+        }
+
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
@@ -2610,7 +2634,25 @@ fn read_full_http_request(stream: &mut TcpStream) -> ReadRequestResult {
                     }
                 }
             }
-            Err(_) => break,
+            Err(ref e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(ref e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                if data.is_empty() {
+                    return ReadRequestResult::Empty;
+                }
+                if expected_total.map_or(false, |total| data.len() >= total) {
+                    break;
+                }
+                return ReadRequestResult::Timeout;
+            }
+            Err(_) => {
+                if data.is_empty() {
+                    return ReadRequestResult::Empty;
+                }
+                if expected_total.map_or(false, |total| data.len() >= total) {
+                    break;
+                }
+                return ReadRequestResult::BadRequest("connection read error");
+            }
         }
     }
     if data.is_empty() {
@@ -2619,49 +2661,188 @@ fn read_full_http_request(stream: &mut TcpStream) -> ReadRequestResult {
     ReadRequestResult::Ok(String::from_utf8_lossy(&data).to_string())
 }
 
+struct PoolInner {
+    queue: VecDeque<TcpStream>,
+    busy: usize,
+    shutdown: bool,
+}
+
+struct BusyGuard<'a> {
+    inner: &'a Mutex<PoolInner>,
+}
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.busy = guard.busy.saturating_sub(1);
+    }
+}
+
+struct ProxyWorkerPool {
+    inner: Arc<Mutex<PoolInner>>,
+    cvar: Arc<Condvar>,
+    max_workers: usize,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl ProxyWorkerPool {
+    fn new(max_workers: usize, config: Arc<ProxyConfig>, state: Arc<ProxyState>) -> Result<Self, String> {
+        let max_workers = max_workers.max(1);
+        let inner = Arc::new(Mutex::new(PoolInner {
+            queue: VecDeque::with_capacity(max_workers),
+            busy: 0,
+            shutdown: false,
+        }));
+        let cvar = Arc::new(Condvar::new());
+        let mut pool = Self {
+            inner,
+            cvar,
+            max_workers,
+            workers: Vec::with_capacity(max_workers),
+        };
+        for id in 0..max_workers {
+            let inner_w = Arc::clone(&pool.inner);
+            let cvar_w = Arc::clone(&pool.cvar);
+            let cfg_w = Arc::clone(&config);
+            let st_w = Arc::clone(&state);
+            let handle = thread::Builder::new()
+                .name(format!("sspj-proxy-w{id}"))
+                .spawn(move || loop {
+                    let stream = {
+                        let mut guard = inner_w.lock().unwrap_or_else(|e| e.into_inner());
+                        loop {
+                            if let Some(s) = guard.queue.pop_front() {
+                                guard.busy += 1;
+                                break s;
+                            }
+                            if guard.shutdown {
+                                return;
+                            }
+                            guard = cvar_w.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                    };
+                    let _busy_guard = BusyGuard { inner: &inner_w };
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        handle_proxy_connection(stream, &cfg_w, &st_w);
+                    }));
+                })
+                .map_err(|e| format!("failed to spawn SSPJ proxy worker thread {id}: {e}"))?;
+            pool.workers.push(handle);
+        }
+        Ok(pool)
+    }
+
+    fn try_submit(&self, stream: TcpStream) -> Result<(), TcpStream> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.shutdown || guard.busy + guard.queue.len() >= self.max_workers {
+            return Err(stream);
+        }
+        guard.queue.push_back(stream);
+        self.cvar.notify_one();
+        Ok(())
+    }
+}
+
+impl Drop for ProxyWorkerPool {
+    fn drop(&mut self) {
+        {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.shutdown = true;
+            guard.queue.clear();
+        }
+        self.cvar.notify_all();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn respond_saturated(mut stream: TcpStream) {
+    let _ = stream.set_nonblocking(true);
+    let resp = http_json_response_ext(
+        "503 Service Unavailable",
+        "Proxy-Saturated",
+        "{\"error\":\"proxy busy; max concurrent connections reached\"}",
+        None,
+        "Retry-After: 1\r\n",
+    );
+    let _ = stream.write(resp.as_bytes());
+}
+
+fn handle_proxy_connection(mut stream: TcpStream, config: &ProxyConfig, state: &ProxyState) {
+    let _ = stream.set_read_timeout(Some(PROXY_READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(PROXY_WRITE_TIMEOUT));
+    let resp = match read_full_http_request(&mut stream) {
+        ReadRequestResult::Empty => return,
+        ReadRequestResult::Timeout => http_json_response_ext(
+            "408 Request Timeout",
+            "Request-Timeout",
+            "{\"error\":\"request timeout\"}",
+            None,
+            "",
+        ),
+        ReadRequestResult::PayloadTooLarge => http_json_response_ext(
+            "413 Payload Too Large",
+            "Payload-Too-Large",
+            "{\"error\":\"payload too large (max 1 MiB)\"}",
+            None,
+            "",
+        ),
+        ReadRequestResult::BadRequest(msg) => http_json_response_ext(
+            "400 Bad Request",
+            "Bad-Request",
+            &format!("{{\"error\":\"{}\"}}", json_escape(msg)),
+            None,
+            "",
+        ),
+        ReadRequestResult::Ok(req) => handle_http_request_with_state(&req, config, state),
+    };
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn serve_listener_until(
+    listener: TcpListener,
+    config: Arc<ProxyConfig>,
+    state: Arc<ProxyState>,
+    max_workers: usize,
+    shutdown: Option<Arc<AtomicBool>>,
+) -> Result<(), String> {
+    let pool = ProxyWorkerPool::new(max_workers, config, state)?;
+    for stream_res in listener.incoming() {
+        if shutdown.as_ref().map_or(false, |flag| flag.load(Ordering::Acquire)) {
+            break;
+        }
+        let stream = match stream_res {
+            Ok(s) => s,
+            Err(_) => continue,
+        };
+        if let Err(rejected) = pool.try_submit(stream) {
+            respond_saturated(rejected);
+        }
+    }
+    Ok(())
+}
+
 pub fn serve_firewall_proxy(bind_addr: &str) -> Result<(), String> {
     let host = bind_addr.rsplit_once(':').map(|(host, _)| host).unwrap_or(bind_addr);
     let host = host.trim_matches(['[', ']']);
     if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
-        return Err("refusing non-loopback proxy bind with public reference keys; bind to loopback or configure a deployment key".to_string());
+        return Err("refusing non-loopback proxy bind because this command has no deployment-key configuration; bind to loopback".to_string());
     }
-    let config = ProxyConfig::from_env();
-    let state = ProxyState::load_or_new(config.counter_state_path.clone())?;
+    let config = Arc::new(ProxyConfig::from_env());
+    let state = Arc::new(ProxyState::load_or_new(config.counter_state_path.clone())?);
     let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
-    eprintln!("[neuralese-sdk v4.2.0] SSPJ Firewall Proxy v1 (hardened) listening on http://{bind_addr}");
+    eprintln!(
+        "[neuralese-sdk v4.2.0] SSPJ Firewall Proxy v1 (hardened, workers={MAX_PROXY_WORKERS}) listening on http://{bind_addr}"
+    );
     if config.proxy_token.is_none() && !config.dev_mode {
         eprintln!("[neuralese-sdk] warning: NEURALESE_PROXY_TOKEN unset; protected routes will return 503 (set NEURALESE_DEV_MODE=1 for local dev)");
     }
     if config.psk_hex.is_none() && !config.allow_unauthenticated_ephemeral {
         eprintln!("[neuralese-sdk] warning: NEURALESE_PSK_HEX unset; /v2/ntp04-handshake will refuse auth_mode=0x00 with 503");
     }
-    for stream_res in listener.incoming() {
-        let mut stream = match stream_res {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
-        let resp = match read_full_http_request(&mut stream) {
-            ReadRequestResult::Empty => continue,
-            ReadRequestResult::PayloadTooLarge => http_json_response_ext(
-                "413 Payload Too Large",
-                "Payload-Too-Large",
-                "{\"error\":\"payload too large (max 1 MiB)\"}",
-                None,
-                "",
-            ),
-            ReadRequestResult::BadRequest(msg) => http_json_response_ext(
-                "400 Bad Request",
-                "Bad-Request",
-                &format!("{{\"error\":\"{}\"}}", json_escape(msg)),
-                None,
-                "",
-            ),
-            ReadRequestResult::Ok(req) => handle_http_request_with_state(&req, &config, &state),
-        };
-        let _ = stream.write_all(resp.as_bytes());
-        let _ = stream.flush();
-    }
-    Ok(())
+    serve_listener_until(listener, config, state, MAX_PROXY_WORKERS, None)
 }
 
 #[cfg(test)]
@@ -3584,6 +3765,136 @@ mod tests {
     #[test]
     fn test_proxy_refuses_non_loopback_bind_with_reference_keys() {
         let err = serve_firewall_proxy("0.0.0.0:0").unwrap_err();
-        assert!(err.contains("non-loopback"));
+        assert_eq!(err, "refusing non-loopback proxy bind because this command has no deployment-key configuration; bind to loopback");
+    }
+
+    #[test]
+    fn test_sspj09_stalled_connections_do_not_block_health_and_enforce_timeout() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cfg = Arc::new(auth_config("tok-sspj09"));
+        let st = Arc::new(ProxyState::default());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_srv = Arc::clone(&shutdown);
+        let srv_handle = thread::spawn(move || {
+            serve_listener_until(listener, cfg, st, MAX_PROXY_WORKERS, Some(shutdown_srv)).unwrap();
+        });
+
+        // Open two stalled TCP clients that sleep 5s: one silent (0 bytes), one partial headers.
+        let silent = thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            thread::sleep(Duration::from_secs(5));
+            let mut buf = [0u8; 256];
+            s.read(&mut buf)
+        });
+        let partial = thread::spawn(move || {
+            let mut s = TcpStream::connect(addr).unwrap();
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            s.write_all(b"GET /health HTTP/1.1\r\nX-Stall: ").unwrap();
+            s.flush().unwrap();
+            thread::sleep(Duration::from_secs(5));
+            let mut buf = String::new();
+            let _ = s.read_to_string(&mut buf);
+            buf
+        });
+
+        // Give the server a brief moment to accept both stalled sockets onto workers.
+        thread::sleep(Duration::from_millis(80));
+
+        // GET /health must respond in < 1s despite both stalled connections.
+        let t0 = Instant::now();
+        let mut health_cli = TcpStream::connect(addr).unwrap();
+        health_cli.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        health_cli
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        health_cli.flush().unwrap();
+        let mut resp = String::new();
+        health_cli.read_to_string(&mut resp).unwrap();
+        let elapsed = t0.elapsed();
+
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "unexpected health response: {resp}");
+        assert!(resp.contains("\"status\":\"ok\""), "missing ok status: {resp}");
+        assert!(elapsed < Duration::from_secs(1), "/health stalled for {elapsed:?}");
+
+        // Partial stalled header must have been cut off with 408 Request Timeout well before 5s.
+        let silent_res = silent.join().unwrap();
+        let partial_resp = partial.join().unwrap();
+        assert!(
+            matches!(silent_res, Ok(0) | Err(_)),
+            "silent stalled connection should close cleanly, got {silent_res:?}"
+        );
+        assert!(
+            partial_resp.starts_with("HTTP/1.1 408 Request Timeout"),
+            "expected 408 for stalled partial headers, got {partial_resp:?}"
+        );
+
+        shutdown.store(true, Ordering::Release);
+        let _ = TcpStream::connect(addr);
+        srv_handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_sspj09_worker_pool_saturation_returns_503_and_recovers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let cfg = Arc::new(auth_config("tok-sspj09-sat"));
+        let st = Arc::new(ProxyState::default());
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_srv = Arc::clone(&shutdown);
+        let srv_handle = thread::spawn(move || {
+            serve_listener_until(listener, cfg, st, 2, Some(shutdown_srv)).unwrap();
+        });
+
+        // Saturate both workers with stalled partial-header sockets.
+        let mut stalls = Vec::new();
+        for _ in 0..2 {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(b"GET /health HTTP/1.1\r\nX-Hold: ").unwrap();
+            s.flush().unwrap();
+            stalls.push(s);
+        }
+        thread::sleep(Duration::from_millis(80));
+
+        // 3rd concurrent request MUST immediately receive 503 Service Unavailable (< 1s).
+        let t0 = Instant::now();
+        let mut overflow = TcpStream::connect(addr).unwrap();
+        overflow.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        overflow
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        overflow.flush().unwrap();
+        let mut sat_resp = String::new();
+        overflow.read_to_string(&mut sat_resp).unwrap();
+        let elapsed = t0.elapsed();
+        assert!(sat_resp.starts_with("HTTP/1.1 503 Service Unavailable"), "expected 503, got {sat_resp:?}");
+        assert!(elapsed < Duration::from_secs(1), "503 took too long: {elapsed:?}");
+
+        // Dropping stalled clients frees the workers; /health must recover cleanly.
+        drop(stalls);
+        thread::sleep(Duration::from_millis(100));
+        let mut ok_cli = TcpStream::connect(addr).unwrap();
+        ok_cli.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        ok_cli
+            .write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        ok_cli.flush().unwrap();
+        let mut ok_resp = String::new();
+        ok_cli.read_to_string(&mut ok_resp).unwrap();
+        assert!(ok_resp.starts_with("HTTP/1.1 200 OK"), "expected recovery 200, got {ok_resp:?}");
+
+        shutdown.store(true, Ordering::Release);
+        let _ = TcpStream::connect(addr);
+        srv_handle.join().unwrap();
+    }
+
+    #[test]
+    fn test_sspj08_content_length_rejects_leading_plus() {
+        let headers = [("Content-Length", "+5")];
+        assert_eq!(
+            validate_content_length_and_encoding(&headers, 5),
+            Err((false, "invalid content-length"))
+        );
     }
 }

@@ -480,6 +480,10 @@ impl Ntp04Session {
     }
 
     /// Packs & encrypts a 64-D thought into a 76-byte `NTP Frame v0.4` (`0x05`), automatically advancing `send_seq`.
+    ///
+    /// Length policy: inputs shorter than 64 elements are zero-padded to 64 dimensions; inputs longer
+    /// than 64 elements are truncated via `.take(64)` to the first 64 dimensions (finiteness is checked
+    /// on those first 64 elements only).
     pub fn pack_frame(&mut self, raw_thought: &[f64]) -> Result<Vec<u8>, String> {
         if self.send_seq >= SEQ48_MASK {
             return Err("NTP v0.4 send_seq exhausted for current epoch; call rotate()".to_string());
@@ -874,5 +878,287 @@ mod tests {
         assert_eq!(srv_reloaded.verify_and_unpack(&f2).unwrap().seq, 2);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn reseal_frame(sender: &Ntp04Session, aad: &[u8; 44], pt: &[u8; 16]) -> Vec<u8> {
+        let epoch_seq = u64::from_le_bytes([
+            aad[12], aad[13], aad[14], aad[15], aad[16], aad[17], aad[18], aad[19],
+        ]);
+        let nonce = make_nonce(&sender.send_keys.nonce_iv, epoch_seq);
+        let (ct, tag) = chacha20_poly1305_seal(&sender.send_keys.aead_key, &nonce, aad, pt);
+        let mut out = Vec::with_capacity(NTP04_FRAME_LEN);
+        out.extend_from_slice(aad);
+        out.extend_from_slice(&ct);
+        out.extend_from_slice(&tag);
+        out
+    }
+
+    #[test]
+    fn test_ntp02_exhaustive_608_bitflip_fuzz_no_state_mutation() {
+        let (c_nonce, s_nonce, c_priv, s_priv) = ref_keys();
+        let c_pub = x25519_public_key(&c_priv);
+        let s_pub = x25519_public_key(&s_priv);
+        let psk = b"ntp02-bitflip-fuzz-psk-20261226";
+        let thought: Vec<f64> = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+
+        let (mut cli, _) = Ntp04Session::from_handshake(
+            Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        ).unwrap();
+        let (mut srv, _) = Ntp04Session::from_handshake(
+            Role::Server, &s_priv, &c_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        ).unwrap();
+        let (mut srv_fresh, _) = Ntp04Session::from_handshake(
+            Role::Server, &s_priv, &c_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        ).unwrap();
+
+        let f1 = cli.pack_frame(&thought).unwrap();
+        let f2 = cli.pack_frame(&thought).unwrap();
+        assert_eq!(f1.len(), NTP04_FRAME_LEN);
+        assert_eq!(f2.len(), NTP04_FRAME_LEN);
+
+        // 1. Exhaustive 608/608 single-bit flips against an uninitialized replay window (f1).
+        let mut rejected_fresh = 0usize;
+        for byte_idx in 0..NTP04_FRAME_LEN {
+            for bit in 0..8 {
+                let mut mutated = f1.clone();
+                mutated[byte_idx] ^= 1u8 << bit;
+                let err = srv_fresh.verify_and_unpack(&mutated);
+                assert!(
+                    err.is_err(),
+                    "fresh: mutated frame accepted at byte={byte_idx} bit={bit}"
+                );
+                assert_eq!(srv_fresh.recv_window.highest_seq, 0);
+                assert_eq!(srv_fresh.recv_window.bitmap, 0);
+                assert!(!srv_fresh.recv_window.initialized);
+                assert_eq!(srv_fresh.send_seq, 0);
+                assert_eq!(srv_fresh.epoch, 0);
+                rejected_fresh += 1;
+            }
+        }
+        assert_eq!(rejected_fresh, 608);
+        assert_eq!(srv_fresh.verify_and_unpack(&f1).unwrap().seq, 1);
+
+        // 2. Exhaustive 608/608 single-bit flips against an active replay window (after accepting f1).
+        assert_eq!(srv.verify_and_unpack(&f1).unwrap().seq, 1);
+        let snap_highest = srv.recv_window.highest_seq;
+        let snap_bitmap = srv.recv_window.bitmap;
+        let snap_init = srv.recv_window.initialized;
+        let snap_send_seq = srv.send_seq;
+        let snap_epoch = srv.epoch;
+        assert_eq!((snap_highest, snap_bitmap, snap_init), (1, 1, true));
+
+        let mut rejected_active = 0usize;
+        for byte_idx in 0..NTP04_FRAME_LEN {
+            for bit in 0..8 {
+                let mut mutated = f2.clone();
+                mutated[byte_idx] ^= 1u8 << bit;
+                let res = srv.verify_and_unpack(&mutated);
+                assert!(
+                    res.is_err(),
+                    "active: mutated frame accepted at byte={byte_idx} bit={bit}"
+                );
+                assert_eq!(srv.recv_window.highest_seq, snap_highest);
+                assert_eq!(srv.recv_window.bitmap, snap_bitmap);
+                assert_eq!(srv.recv_window.initialized, snap_init);
+                assert_eq!(srv.send_seq, snap_send_seq);
+                assert_eq!(srv.epoch, snap_epoch);
+                rejected_active += 1;
+            }
+        }
+        assert_eq!(rejected_active, 608);
+
+        // Original unmutated f2 must still be accepted afterward.
+        let unpacked = srv.verify_and_unpack(&f2).unwrap();
+        assert_eq!((unpacked.epoch, unpacked.seq), (0, 2));
+        assert_eq!(srv.recv_window.highest_seq, 2);
+        assert_eq!(srv.recv_window.bitmap, 0b11);
+    }
+
+    #[test]
+    fn test_ntp06_boundary_and_malformed_payloads() {
+        let (c_nonce, s_nonce, c_priv, s_priv) = ref_keys();
+        let c_pub = x25519_public_key(&c_priv);
+        let s_pub = x25519_public_key(&s_priv);
+        let psk = b"ntp06-boundary-test-psk-20261226";
+        let thought: Vec<f64> = (0..64).map(|i| ((i as f64) * 0.23).cos()).collect();
+
+        let (mut cli, _) = Ntp04Session::from_handshake(
+            Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        ).unwrap();
+        let (mut srv, _) = Ntp04Session::from_handshake(
+            Role::Server, &s_priv, &c_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        ).unwrap();
+
+        let valid = cli.pack_frame(&thought).unwrap();
+        let valid_aad: [u8; 44] = valid[0..44].try_into().unwrap();
+        let valid_nonce = make_nonce(
+            &cli.send_keys.nonce_iv,
+            u64::from_le_bytes(valid_aad[12..20].try_into().unwrap()),
+        );
+        let mut valid_tag = [0u8; 16];
+        valid_tag.copy_from_slice(&valid[60..76]);
+        let valid_pt_vec = chacha20_poly1305_open(
+            &cli.send_keys.aead_key, &valid_nonce, &valid_aad, &valid[44..60], &valid_tag,
+        ).unwrap();
+        let valid_pt: [u8; 16] = valid_pt_vec.try_into().unwrap();
+
+        // 1. Frame length != 76 (0, 1, 44, 75, 77)
+        for bad_len in [0usize, 1, 44, 75, 77] {
+            let mut f = vec![0u8; bad_len];
+            let copy_n = bad_len.min(valid.len());
+            f[..copy_n].copy_from_slice(&valid[..copy_n]);
+            let err = srv.verify_and_unpack(&f).unwrap_err();
+            assert!(err.contains("length"), "bad_len={bad_len}: {err}");
+        }
+
+        // 2. Wrong magic bytes
+        for bad_magic in [*b"NTP1", *b"NTP3", [0u8; 4]] {
+            let mut f = valid.clone();
+            f[0..4].copy_from_slice(&bad_magic);
+            let err = srv.verify_and_unpack(&f).unwrap_err();
+            assert!(err.contains("magic"), "bad_magic={bad_magic:?}: {err}");
+        }
+
+        // 3. Version != 0x05
+        for bad_ver in [0x00u8, 0x02, 0x03, 0x04, 0x06, 0xFF] {
+            let mut f = valid.clone();
+            f[4] = bad_ver;
+            let err = srv.verify_and_unpack(&f).unwrap_err();
+            assert!(err.contains("version"), "bad_ver=0x{bad_ver:02x}: {err}");
+        }
+
+        // 4. Non-zero reserved flag bits (bits 5..7)
+        for bit in [0x20u8, 0x40, 0x80, 0xE0] {
+            let mut aad = valid_aad;
+            aad[5] |= bit;
+            let f = reseal_frame(&cli, &aad, &valid_pt);
+            let err = srv.verify_and_unpack(&f).unwrap_err();
+            assert!(err.contains("reserved flag"), "flag bit=0x{bit:02x}: {err}");
+        }
+
+        // 5. Missing FLAG_MERA_16X (0x04)
+        for bad_flags in [0x00u8, valid_aad[5] & !FLAG_MERA_16X] {
+            let mut aad = valid_aad;
+            aad[5] = bad_flags;
+            let f = reseal_frame(&cli, &aad, &valid_pt);
+            let err = srv.verify_and_unpack(&f).unwrap_err();
+            assert!(err.contains("FLAG_MERA_16X"), "bad_flags=0x{bad_flags:02x}: {err}");
+        }
+
+        // 6. Non-zero reserved witness bits (mask 0xFFFF_0000_0000_FC00) with valid AEAD tag
+        let base_witness = u64::from_le_bytes(valid_aad[36..44].try_into().unwrap());
+        for bit_pos in [10u32, 15, 48, 63] {
+            let mut aad = valid_aad;
+            let w = base_witness | (1u64 << bit_pos);
+            aad[36..44].copy_from_slice(&w.to_le_bytes());
+            let f = reseal_frame(&cli, &aad, &valid_pt);
+            let err = srv.verify_and_unpack(&f).unwrap_err();
+            assert!(err.contains("reserved witness"), "witness bit={bit_pos}: {err}");
+        }
+
+        // 7. Non-finite inputs (NaN, +Inf, -Inf) rejected on pack_frame without advancing send_seq
+        let seq_before = cli.send_seq;
+        for bad_val in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for pos in [0usize, 63] {
+                let mut bad_vec = thought.clone();
+                bad_vec[pos] = bad_val;
+                let err = cli.pack_frame(&bad_vec).unwrap_err();
+                assert!(err.contains("non-finite"), "pos={pos} val={bad_val}: {err}");
+                assert_eq!(cli.send_seq, seq_before);
+            }
+        }
+        // Non-finite decrypted payload floats (with valid AEAD tag) rejected without mutating recv_window
+        for bad_f32 in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut bad_pt = valid_pt;
+            bad_pt[0..4].copy_from_slice(&bad_f32.to_le_bytes());
+            let f = reseal_frame(&cli, &valid_aad, &bad_pt);
+            let err = srv.verify_and_unpack(&f).unwrap_err();
+            assert!(err.contains("non-finite"), "payload={bad_f32}: {err}");
+            assert!(!srv.recv_window.initialized);
+        }
+
+        // 8. Vector length policy: < 64 zero-pads to 64 dims; > 64 truncates via `.take(64)`
+        let (mut cli_a, _) = Ntp04Session::from_handshake(
+            Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        ).unwrap();
+        let (mut cli_b, _) = Ntp04Session::from_handshake(
+            Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        ).unwrap();
+        // Empty vec == 64 zeros
+        assert_eq!(cli_a.pack_frame(&[]).unwrap(), cli_b.pack_frame(&[0.0; 64]).unwrap());
+        // Short vec (16 elems) == 16 elems zero-padded to 64
+        let short16: Vec<f64> = (0..16).map(|i| ((i as f64) * 0.17).sin()).collect();
+        let mut padded16 = short16.clone();
+        padded16.resize(64, 0.0);
+        assert_eq!(cli_a.pack_frame(&short16).unwrap(), cli_b.pack_frame(&padded16).unwrap());
+        // Long vec (65 and 128 elems) == first 64 elems (trailing NaN at index >= 64 ignored by `.take(64)`)
+        let mut long65 = thought.clone();
+        long65.push(f64::NAN);
+        let mut long128 = thought.clone();
+        long128.resize(128, 999.0);
+        assert_eq!(cli_a.pack_frame(&long65).unwrap(), cli_b.pack_frame(&thought).unwrap());
+        assert_eq!(cli_a.pack_frame(&long128).unwrap(), cli_b.pack_frame(&thought).unwrap());
+
+        // 9. Wrong basis_id:
+        //    - Separate session with another basis derives a distinct transcript session_id (rejected).
+        //    - Resealed header with matching session_id but altered basis_id hits `basis_id mismatch`.
+        let (mut srv_other_basis, _) = Ntp04Session::from_handshake(
+            Role::Server, &s_priv, &c_pub, &c_nonce, &s_nonce, b"other-basis-v2", psk,
+        ).unwrap();
+        let err = srv_other_basis.verify_and_unpack(&valid).unwrap_err();
+        assert!(
+            err.contains("session_id mismatch") || err.contains("basis_id mismatch"),
+            "unexpected err for different-basis session: {err}"
+        );
+        let mut bad_basis_aad = valid_aad;
+        bad_basis_aad[20] ^= 0x01;
+        let f_bad_basis = reseal_frame(&cli, &bad_basis_aad, &valid_pt);
+        let err = srv.verify_and_unpack(&f_bad_basis).unwrap_err();
+        assert!(err.contains("basis_id mismatch"), "{err}");
+
+        // 10. Wrong session_id (resealed header mismatch)
+        let mut bad_sid_aad = valid_aad;
+        bad_sid_aad[6] ^= 0x01;
+        let f_bad_sid = reseal_frame(&cli, &bad_sid_aad, &valid_pt);
+        let err = srv.verify_and_unpack(&f_bad_sid).unwrap_err();
+        assert!(err.contains("session_id mismatch"), "{err}");
+
+        // 11. seq == 0 rejected even with valid AEAD tag
+        let mut seq0_aad = valid_aad;
+        seq0_aad[12..20].copy_from_slice(&0u64.to_le_bytes());
+        let f_seq0 = reseal_frame(&cli, &seq0_aad, &valid_pt);
+        let err = srv.verify_and_unpack(&f_seq0).unwrap_err();
+        assert!(err.contains("seq=0"), "{err}");
+
+        // 12. send_seq == (1<<48) - 1 boundary and exhaustion
+        cli.send_seq = SEQ48_MASK - 1;
+        let f_max_seq = cli.pack_frame(&thought).unwrap();
+        assert_eq!(cli.send_seq, SEQ48_MASK);
+        let u_max = srv.verify_and_unpack(&f_max_seq).unwrap();
+        assert_eq!((u_max.epoch, u_max.seq), (0, SEQ48_MASK));
+        let err = cli.pack_frame(&thought).unwrap_err();
+        assert!(err.contains("send_seq exhausted"), "{err}");
+        assert_eq!(cli.send_seq, SEQ48_MASK);
+
+        // 13. epoch == 65535 (u16::MAX) + combined (epoch=65535, seq=(1<<48)-1) + rotate exhaustion
+        cli.epoch = u16::MAX - 1;
+        srv.epoch = u16::MAX - 1;
+        assert_eq!(cli.rotate().unwrap(), u16::MAX);
+        assert_eq!(srv.rotate().unwrap(), u16::MAX);
+        assert_eq!(cli.send_seq, 0);
+        let f_ep_max = cli.pack_frame(&thought).unwrap();
+        let u_ep_max = srv.verify_and_unpack(&f_ep_max).unwrap();
+        assert_eq!((u_ep_max.epoch, u_ep_max.seq), (u16::MAX, 1));
+
+        cli.send_seq = SEQ48_MASK - 1;
+        let f_u64_max = cli.pack_frame(&thought).unwrap();
+        let u_u64_max = srv.verify_and_unpack(&f_u64_max).unwrap();
+        assert_eq!((u_u64_max.epoch, u_u64_max.seq), (u16::MAX, SEQ48_MASK));
+        assert!(cli.pack_frame(&thought).unwrap_err().contains("send_seq exhausted"));
+
+        let err = cli.rotate().unwrap_err();
+        assert!(err.contains("epoch exhausted"), "{err}");
+        assert_eq!(cli.epoch, u16::MAX);
+        assert_eq!(cli.send_seq, SEQ48_MASK);
     }
 }
