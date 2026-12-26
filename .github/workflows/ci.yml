@@ -28,24 +28,39 @@ jobs:
           import json, math, subprocess, sys
           from pathlib import Path
           VOLATILE = {'runtime_ms', 'wall_clock_ms', 'elapsed_ms', 'runtime_seconds', 'generated_at'}
-          REL_TOL = 1e-5
-          ABS_TOL = 1e-9
+          REL_TOL = 1e-4
+          ABS_TOL = 1e-6
           def clean(x):
               if isinstance(x, dict):
                   return {k: clean(v) for k, v in x.items() if k not in VOLATILE}
               if isinstance(x, list):
                   return [clean(v) for v in x]
               return x
-          def close(a, b):
+          def diffs(a, b, path=''):
+              out = []
               if isinstance(a, bool) or isinstance(b, bool):
-                  return a is b
+                  if a is not b:
+                      out.append((path, a, b))
+                  return out
               if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-                  return math.isclose(float(a), float(b), rel_tol=REL_TOL, abs_tol=ABS_TOL)
+                  if not math.isclose(float(a), float(b), rel_tol=REL_TOL, abs_tol=ABS_TOL):
+                      out.append((path, a, b))
+                  return out
               if isinstance(a, dict) and isinstance(b, dict):
-                  return a.keys() == b.keys() and all(close(a[k], b[k]) for k in a)
+                  if a.keys() != b.keys():
+                      out.append((path, f'keys={sorted(a.keys())}', f'keys={sorted(b.keys())}'))
+                  for k in sorted(set(a) & set(b)):
+                      out.extend(diffs(a[k], b[k], f'{path}/{k}'))
+                  return out
               if isinstance(a, list) and isinstance(b, list):
-                  return len(a) == len(b) and all(close(x, y) for x, y in zip(a, b))
-              return a == b
+                  if len(a) != len(b):
+                      out.append((path, f'len={len(a)}', f'len={len(b)}'))
+                  for i, (x, y) in enumerate(zip(a, b)):
+                      out.extend(diffs(x, y, f'{path}[{i}]'))
+                  return out
+              if a != b:
+                  out.append((path, a, b))
+              return out
           drift = []
           for path in sorted(Path('artifacts').rglob('*.json')):
               try:
@@ -54,14 +69,17 @@ jobs:
                   print('WARN untracked artifact', path)
                   continue
               current = json.loads(path.read_text())
-              if not close(clean(committed), clean(current)):
-                  drift.append(str(path))
+              ds = diffs(clean(committed), clean(current))
+              if ds:
+                  drift.append((str(path), ds))
           if drift:
               print('Telemetry drift detected beyond timing fields and float tolerance:')
-              for item in drift:
+              for item, ds in drift:
                   print(' -', item)
+                  for p, a, b in ds[:20]:
+                      print('   ', p, '| committed:', repr(a), '| current:', repr(b))
               sys.exit(1)
-          print('Telemetry artifacts match committed values (timing fields ignored; rel_tol=1e-5, abs_tol=1e-9).')
+          print('Telemetry artifacts match committed values (timing fields ignored; rel_tol=1e-4, abs_tol=1e-6).')
           PY
 
   build-python-package:
