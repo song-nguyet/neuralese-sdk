@@ -74,6 +74,28 @@ def _arrays_sha256(matrix: np.ndarray, source_mean: np.ndarray, target_mean: np.
     return h.hexdigest()
 
 
+def _fit_arrays_sha256(source: np.ndarray, target: np.ndarray) -> str:
+    h = hashlib.sha256()
+    for arr in (source, target):
+        a = np.ascontiguousarray(arr, dtype="<f8")
+        h.update(f"f64:{a.shape}:".encode("ascii"))
+        h.update(a.tobytes())
+    return h.hexdigest()
+
+
+def _map_id_payload(manifest: Mapping[str, Any]) -> Dict[str, Any]:
+    return {
+        "regime": manifest.get("regime"),
+        "family": manifest.get("family"),
+        "source_model": manifest.get("source_model"),
+        "target_model": manifest.get("target_model"),
+        "basis_sha256": manifest.get("basis_sha256"),
+        "fit_provenance": manifest.get("fit_provenance"),
+        "matrix_sha256": manifest.get("matrix_sha256"),
+        "fit_data_sha256": manifest.get("fit_data_sha256"),
+    }
+
+
 def _as_2d(name: str, arr: Any, *, min_rows: int = 2) -> np.ndarray:
     a = np.asarray(arr, dtype=np.float64)
     if a.ndim != 2:
@@ -342,10 +364,28 @@ def _validate_provenance(regime: str, provenance: Any) -> Dict[str, Any]:
     labels_used = prov.get("task_labels_used", False)
     if not isinstance(labels_used, bool):
         raise ValueError("fit_provenance.task_labels_used must be a bool")
-    if regime in ("R1", "R2") and labels_used:
-        raise ValueError(f"regime {regime} forbids task labels in fit_provenance")
-    if regime == "R3" and not labels_used:
-        raise ValueError("regime R3 must record task_labels_used=True")
+    data_kind = prov.get("data_kind")
+    if not isinstance(data_kind, str) or not data_kind:
+        raise ValueError("fit_provenance.data_kind must be a non-empty string")
+    if regime == "R1":
+        if data_kind != "vocabulary_frozen_embeddings":
+            raise ValueError(
+                "regime R1 requires fit_provenance.data_kind='vocabulary_frozen_embeddings' "
+                "(shared-vocabulary embedding rows, no paired sentences/task data)"
+            )
+        if labels_used:
+            raise ValueError("regime R1 forbids task labels in fit_provenance")
+        _validate_hex64("fit_provenance.vocabulary_sha256", prov.get("vocabulary_sha256"))
+    elif regime == "R2":
+        if data_kind != "neutral_corpus":
+            raise ValueError("regime R2 requires fit_provenance.data_kind='neutral_corpus'")
+        if labels_used:
+            raise ValueError("regime R2 forbids task labels in fit_provenance")
+    elif regime == "R3":
+        if not labels_used:
+            raise ValueError("regime R3 must record task_labels_used=True")
+    else:
+        raise ValueError(f"unknown translator regime {regime!r}")
     prov["task_labels_used"] = labels_used
     return prov
 
@@ -397,6 +437,8 @@ class TranslatorMap:
         manifest["weights_file"] = _WEIGHTS_FILE
         manifest["weights_sha256"] = _file_sha256(weights_path)
         manifest["matrix_sha256"] = _arrays_sha256(matrix, source_mean, target_mean, dtype)
+        manifest.pop("integrity_sha256", None)
+        manifest["integrity_sha256"] = _canonical_json_sha256(manifest)
         (out_dir / "manifest.json").write_text(
             json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
             encoding="utf-8",
@@ -414,6 +456,29 @@ class TranslatorMap:
             raise ValueError(f"cannot read translator manifest {manifest_path}: {exc}") from exc
         if not isinstance(manifest, dict) or manifest.get("schema_version") != TRANSLATOR_SCHEMA_VERSION:
             raise ValueError("translator manifest schema mismatch")
+        integrity = manifest.get("integrity_sha256")
+        _validate_hex64("integrity_sha256", integrity)
+        manifest_core = {k: v for k, v in manifest.items() if k != "integrity_sha256"}
+        if _canonical_json_sha256(manifest_core) != integrity:
+            raise ValueError("translator manifest integrity_sha256 mismatch (manifest tampered or corrupted)")
+        regime = manifest.get("regime")
+        if regime not in VALID_REGIMES:
+            raise ValueError(f"invalid manifest regime {regime!r}")
+        if manifest.get("family") not in VALID_FAMILIES:
+            raise ValueError(f"invalid manifest family {manifest.get('family')!r}")
+        expected_deployable = regime in ("R1", "R2")
+        deployable = manifest.get("deployment_claim_allowed")
+        if not isinstance(deployable, bool) or deployable != expected_deployable:
+            raise ValueError("deployment_claim_allowed inconsistent with manifest regime")
+        src_desc = _validate_model_descriptor("source_model", manifest.get("source_model"))
+        tgt_desc = _validate_model_descriptor("target_model", manifest.get("target_model"))
+        _validate_hex64("basis_sha256", manifest.get("basis_sha256"))
+        prov = _validate_provenance(regime, manifest.get("fit_provenance"))
+        _validate_hex64("fit_data_sha256", manifest.get("fit_data_sha256"))
+        _validate_hex64("matrix_sha256", manifest.get("matrix_sha256"))
+        expected_map_id = "tr-" + _canonical_json_sha256(_map_id_payload(manifest))[:16]
+        if manifest.get("map_id") != expected_map_id:
+            raise ValueError("translator manifest map_id does not match canonical metadata")
         weights_file = manifest.get("weights_file", _WEIGHTS_FILE)
         if not isinstance(weights_file, str) or Path(weights_file).name != weights_file or weights_file in ("", ".", ".."):
             raise ValueError("unsafe weights_file path in manifest")
@@ -438,13 +503,18 @@ class TranslatorMap:
         try:
             src_dim = int(dims["source"])
             tgt_dim = int(dims["target"])
+            dims_n_pairs = int(dims["n_pairs"])
         except Exception as exc:
             raise ValueError("manifest dimensions missing or invalid") from exc
+        if dims_n_pairs != prov["n_pairs"]:
+            raise ValueError("manifest dimensions.n_pairs does not match fit_provenance.n_pairs")
+        if src_dim != src_desc["hidden_dim"] or tgt_dim != tgt_desc["hidden_dim"]:
+            raise ValueError("manifest model descriptors do not match dimensions")
         if matrix.shape != (src_dim, tgt_dim):
             raise ValueError(f"matrix shape {matrix.shape} != ({src_dim}, {tgt_dim})")
         if source_mean.shape != (src_dim,) or target_mean.shape != (tgt_dim,):
             raise ValueError("mean vector shape mismatch in translator artifact")
-        expected_arr_sha = _validate_hex64("matrix_sha256", manifest.get("matrix_sha256"))
+        expected_arr_sha = manifest["matrix_sha256"]
         if _arrays_sha256(matrix, source_mean, target_mean, dtype) != expected_arr_sha:
             raise ValueError("translator matrix_sha256 mismatch")
         return cls(matrix=matrix, source_mean=source_mean, target_mean=target_mean, manifest=manifest)
@@ -475,6 +545,10 @@ def fit_translator_map(
     basis = _validate_hex64("basis_sha256", basis_sha256)
     prov = _validate_provenance(regime, fit_provenance)
     src, tgt = _validate_pair(source, target)
+    if prov["n_pairs"] != int(src.shape[0]):
+        raise ValueError(
+            f"fit_provenance.n_pairs={prov['n_pairs']} does not match actual fit rows {src.shape[0]}"
+        )
     if src_desc["hidden_dim"] != src.shape[1]:
         raise ValueError("source_model.hidden_dim does not match source feature dimension")
     if tgt_desc["hidden_dim"] != tgt.shape[1]:
@@ -492,6 +566,7 @@ def fit_translator_map(
     source_mean = np.asarray(fit.source_mean, dtype=dt).astype(np.float64)
     target_mean = np.asarray(fit.target_mean, dtype=dt).astype(np.float64)
     matrix_sha = _arrays_sha256(matrix, source_mean, target_mean, dtype)
+    fit_data_sha = _fit_arrays_sha256(src, tgt)
     manifest: Dict[str, Any] = {
         "schema_version": TRANSLATOR_SCHEMA_VERSION,
         "regime": regime,
@@ -500,24 +575,16 @@ def fit_translator_map(
         "source_model": src_desc,
         "target_model": tgt_desc,
         "basis_sha256": basis,
-        "dimensions": {"source": int(src.shape[1]), "target": int(tgt.shape[1])},
+        "dimensions": {"source": int(src.shape[1]), "target": int(tgt.shape[1]), "n_pairs": int(src.shape[0])},
         "dtype": dtype,
         "fit_provenance": prov,
         "hyperparameters": copy.deepcopy(fit.metadata),
         "deployment_claim_allowed": regime in ("R1", "R2"),
         "matrix_sha256": matrix_sha,
+        "fit_data_sha256": fit_data_sha,
         "created_by": "neuralese_sdk.translator",
     }
-    id_payload = {
-        "regime": regime,
-        "family": family,
-        "source_model": src_desc,
-        "target_model": tgt_desc,
-        "basis_sha256": basis,
-        "fit_provenance": prov,
-        "matrix_sha256": matrix_sha,
-    }
-    manifest["map_id"] = "tr-" + _canonical_json_sha256(id_payload)[:16]
+    manifest["map_id"] = "tr-" + _canonical_json_sha256(_map_id_payload(manifest))[:16]
     return TranslatorMap(matrix=matrix, source_mean=source_mean, target_mean=target_mean, manifest=manifest)
 
 

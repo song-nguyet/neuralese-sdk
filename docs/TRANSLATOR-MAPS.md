@@ -8,14 +8,17 @@ any-to-any translation and contains no model weights, task data, or confirmatory
 
 | Regime | Meaning | Deployment-claim eligible |
 | :--- | :--- | :---: |
-| `R1` | Weight-only / vocabulary-frozen embeddings; no paired sentences or task data | yes |
-| `R2` | Neutral-corpus alignment (`orthogonal`, `ridge`, `cca`); no task labels | yes |
+| `R1` | Weight-only / vocabulary-frozen embeddings aligned by shared vocabulary rows; `fit_provenance.data_kind="vocabulary_frozen_embeddings"` + `vocabulary_sha256` required; no paired sentences or task data | yes |
+| `R2` | Neutral-corpus alignment (`orthogonal`, `ridge`, `cca`); `data_kind="neutral_corpus"`; no task labels | yes |
 | `R3` | Task-fitted reference map (`W_orth` / `W_ridge`) | **no** (`assert_deployable()` raises) |
 
-`fit_translator_map` enforces that `R1`/`R2` provenance has `task_labels_used=False` and `R3`
-provenance records `task_labels_used=True`. Every manifest records source/target model IDs,
-revisions, layers, hidden dimensions, `basis_sha256`, `fit_provenance.data_sha256`, hyperparameters,
-dtype, and matrix/weight hashes.
+`fit_translator_map` enforces `R1`/`R2` `task_labels_used=False`, `R1` vs `R2` data kinds,
+`fit_provenance.n_pairs == source.shape[0]`, and `R3` `task_labels_used=True`. Every manifest records
+source/target model IDs, revisions, layers, hidden dimensions, `basis_sha256`,
+`fit_provenance.data_sha256`, `fit_data_sha256` (hash of the actual fit arrays), hyperparameters,
+dtype, matrix/weight hashes, and an `integrity_sha256` over the manifest. On load the integrity hash,
+`map_id`, deployment flag vs regime, model descriptors, provenance, and matrix/weight hashes are all
+rechecked. These are tamper-evident hashes, not a cryptographic signature.
 
 ## Python API
 
@@ -66,8 +69,10 @@ the CLI requires `--allow-r3` and is diagnostic-only.
   weights.npz     # matrix [d_source, d_target], source_mean [d_source], target_mean [d_target]
 ```
 
-`load()` verifies `weights_sha256` against `weights.npz` bytes and `matrix_sha256` against the
-decoded arrays; any mismatch raises `ValueError`.
+`load()` verifies `integrity_sha256`, recomputes `map_id`, enforces
+`deployment_claim_allowed == (regime in {"R1","R2"})`, revalidates model/provenance metadata, and
+checks `weights_sha256` against `weights.npz` bytes and `matrix_sha256` against decoded arrays; any
+mismatch raises `ValueError`. Hash checks are tamper-evident (not a secret-key signature).
 
 ## Relation to `neuralese-cli`
 

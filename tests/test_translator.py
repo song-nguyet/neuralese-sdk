@@ -28,14 +28,22 @@ def _model(tag: str, hidden_dim: int, layer: int = 0) -> dict:
     return {"id": tag, "revision": "rev-" + tag, "layer": layer, "hidden_dim": hidden_dim}
 
 
-def _provenance(data_sha: str, *, task_labels: bool = False) -> dict:
-    return {
+def _provenance(data_sha: str, *, regime: str = "R2", n_pairs: int = 48, task_labels: bool = False) -> dict:
+    data_kind = {
+        "R1": "vocabulary_frozen_embeddings",
+        "R2": "neutral_corpus",
+        "R3": "task_fitted",
+    }[regime]
+    prov = {
         "data_sha256": data_sha,
-        "n_pairs": 64,
+        "n_pairs": n_pairs,
         "seed": 7,
         "task_labels_used": task_labels,
-        "data_kind": "synthetic_unit_test",
+        "data_kind": data_kind,
     }
+    if regime == "R1":
+        prov["vocabulary_sha256"] = "e" * 64
+    return prov
 
 
 class TestMapFitting(unittest.TestCase):
@@ -109,7 +117,7 @@ class TestTranslatorMap(unittest.TestCase):
             source_model=_model("src", 4, 3),
             target_model=_model("tgt", 5, 6),
             basis_sha256="a" * 64,
-            fit_provenance=_provenance("b" * 64, task_labels=(regime == "R3")),
+            fit_provenance=_provenance("b" * 64, regime=regime, n_pairs=48, task_labels=(regime == "R3")),
         )
 
     def test_regimes_and_deployment_gate(self):
@@ -134,21 +142,44 @@ class TestTranslatorMap(unittest.TestCase):
                 regime="R2", family="orthogonal", source=src, target=tgt,
                 source_model=_model("a", 3), target_model=_model("b", 3),
                 basis_sha256="c" * 64,
-                fit_provenance=_provenance("d" * 64, task_labels=True),
+                fit_provenance=_provenance("d" * 64, regime="R2", n_pairs=20, task_labels=True),
             )
         with self.assertRaises(ValueError):
             fit_translator_map(
                 regime="R3", family="orthogonal", source=src, target=tgt,
                 source_model=_model("a", 3), target_model=_model("b", 3),
                 basis_sha256="c" * 64,
-                fit_provenance=_provenance("d" * 64, task_labels=False),
+                fit_provenance=_provenance("d" * 64, regime="R3", n_pairs=20, task_labels=False),
             )
         with self.assertRaises(ValueError):
             fit_translator_map(
                 regime="R2", family="orthogonal", source=src, target=tgt,
                 source_model=_model("a", 99), target_model=_model("b", 3),
                 basis_sha256="c" * 64,
-                fit_provenance=_provenance("d" * 64),
+                fit_provenance=_provenance("d" * 64, regime="R2", n_pairs=20),
+            )
+        # Provenance n_pairs must match actual fit rows.
+        with self.assertRaises(ValueError):
+            fit_translator_map(
+                regime="R2", family="orthogonal", source=src, target=tgt,
+                source_model=_model("a", 3), target_model=_model("b", 3),
+                basis_sha256="c" * 64,
+                fit_provenance=_provenance("d" * 64, regime="R2", n_pairs=19),
+            )
+        # R1/R2 require distinct data kinds (vocabulary-frozen vs neutral corpus).
+        with self.assertRaises(ValueError):
+            fit_translator_map(
+                regime="R1", family="orthogonal", source=src, target=tgt,
+                source_model=_model("a", 3), target_model=_model("b", 3),
+                basis_sha256="c" * 64,
+                fit_provenance=_provenance("d" * 64, regime="R2", n_pairs=20),
+            )
+        with self.assertRaises(ValueError):
+            fit_translator_map(
+                regime="R2", family="orthogonal", source=src, target=tgt,
+                source_model=_model("a", 3), target_model=_model("b", 3),
+                basis_sha256="c" * 64,
+                fit_provenance=_provenance("d" * 64, regime="R1", n_pairs=20),
             )
 
     def test_apply_vector_and_batch(self):
@@ -177,6 +208,8 @@ class TestTranslatorMap(unittest.TestCase):
             self.assertIn("fit_provenance", manifest)
             self.assertIn("weights_sha256", manifest)
             self.assertEqual(len(manifest["matrix_sha256"]), 64)
+            self.assertEqual(len(manifest["integrity_sha256"]), 64)
+            self.assertEqual(len(manifest["fit_data_sha256"]), 64)
             loaded = TranslatorMap.load(out_dir)
             np.testing.assert_allclose(loaded.apply(x), tmap.apply(x), rtol=1e-5, atol=1e-5)
             # Tamper with weight bytes -> loader must reject.
@@ -186,6 +219,30 @@ class TestTranslatorMap(unittest.TestCase):
             weights.write_bytes(bytes(raw))
             with self.assertRaises(ValueError):
                 TranslatorMap.load(out_dir)
+
+    def test_manifest_metadata_tampering_rejected(self):
+        tmap = self._fit(regime="R3")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "map"
+            tmap.save(out_dir)
+            manifest_path = out_dir / "manifest.json"
+            original = manifest_path.read_text(encoding="utf-8")
+            mutations = [
+                lambda m: m.__setitem__("regime", "R2"),
+                lambda m: m.__setitem__("deployment_claim_allowed", True),
+                lambda m: m["source_model"].__setitem__("id", "evil-model"),
+                lambda m: m.__setitem__("basis_sha256", "f" * 64),
+                lambda m: m["fit_provenance"].__setitem__("task_labels_used", False),
+                lambda m: m.__setitem__("map_id", "tr-0000000000000000"),
+            ]
+            for mutate in mutations:
+                payload = json.loads(original)
+                mutate(payload)
+                manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    TranslatorMap.load(out_dir)
+            manifest_path.write_text(original, encoding="utf-8")
+            self.assertEqual(TranslatorMap.load(out_dir).map_id, tmap.map_id)
 
     def test_registry_interface(self):
         tmap = self._fit()
