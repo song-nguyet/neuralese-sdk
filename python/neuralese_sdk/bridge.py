@@ -75,18 +75,22 @@ class OllamaSafetensorsHeptalogyBridge:
             finally:
                 if os.path.exists(tmp_name):
                     os.remove(tmp_name)
-        # Pure NumPy fallback when native CLI is not yet compiled
+        # Pure NumPy fallback when native CLI is not yet compiled. This path only computes a
+        # diagnostic null-energy delta; it does NOT run the 7-layer Rust certification pipeline.
         e_before = float(np.mean(arr[:, r_cut:] ** 2))
         rng = np.random.default_rng(20261215)
         clean = arr.copy()
         clean[:, r_cut:] = rng.normal(0.0, 0.05, size=clean[:, r_cut:].shape).astype(np.float32)
         e_after = float(np.mean(clean[:, r_cut:] ** 2))
         return {
-            "sdk": "NEURALESE-SDK v1.0.0 (NumPy Fallback Engine)",
+            "sdk": "NEURALESE-SDK v4.2.0 (NumPy diagnostic fallback — uncertified)",
+            "engine_mode": "numpy_fallback_diagnostic_only",
+            "native_cli_available": False,
             "num_packets": int(arr.shape[0]),
             "latent_dim": int(dim),
             "principal_rank": int(r_cut),
             "covert_null_energy_before": e_before,
             "covert_null_energy_after": e_after,
-            "all_seven_layers_certified": True,
+            "all_seven_layers_certified": False,
+            "certification_status": "not_run_native_cli_unavailable",
         }

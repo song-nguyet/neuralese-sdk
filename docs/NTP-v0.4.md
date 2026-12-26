@@ -73,3 +73,5 @@ AEAD nonce = `nonce_iv XOR (0x00000000 || le64(epoch_seq))`. Poly1305 tag is ver
 2. **Not post-quantum.** X25519 is vulnerable to a future cryptographically relevant quantum computer; hybrid `ML-KEM-768 + X25519` is future work.
 3. **Header metadata remains cleartext.** `session_id`, `epoch_seq`, `basis_id`, `phase_commit`, flags and `witness` are visible on the wire.
 4. **Author-written zero-dependency cryptography; not audited.** Do not use for production security — prefer audited libraries (`x25519-dalek` + `chacha20poly1305`, or Python `cryptography`). External third-party implementations of v0.4: **0**.
+5. **`witness` is a sender claim, not remote attestation.** The fixed compatibility bits claim 10 layers, CHSH `1.4142`, and 729 Heyting triples. AEAD authenticates the claim but does not prove the sender executed those layers. The API exposes this as `claimed_10layer_mask`; do not treat it as an independently verified certificate.
+6. **`ntp1-zk://` is a legacy label, not zero knowledge.** The phase tag is a keyed commitment to Fourier phase/radius only; it reveals no validity proof and should not be described as a ZK proof.

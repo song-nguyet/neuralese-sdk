@@ -1,6 +1,7 @@
 //! Binary Wire Protocol `NTP/2` (NTP Frame Spec v0.1, wire byte `0x02`):
-//! Zero-Dependency Authenticated Holographic MERA `16x` Framing, `ntp1-zk://` Phase Commitment,
-//! 10-Layer Decalogy Attestation Header, Constant-Time Keyed Tag & Non-Finite (`NaN`/`Inf`) Rejection.
+//! Zero-Dependency Authenticated Holographic MERA IR Bottleneck (`64 -> 4`, side details not sent),
+//! legacy-labelled `ntp1-zk://` keyed phase commitment (not a zero-knowledge proof),
+//! sender-claimed capability witness, constant-time keyed tag and non-finite (`NaN`/`Inf`) rejection.
 
 use crate::decalogy_ext::mera_isometric_compress_16x;
 use crate::heptalogy_pipeline::sspj_sanitize_vector;
@@ -16,6 +17,14 @@ pub const FLAG_TOPOS_SHEAF: u8 = 0x08;
 pub const FLAG_SPLIT_PRIVACY: u8 = 0x10;
 pub const FLAG_RESERVED_MASK: u8 = 0xE0;
 
+/// Compatibility witness advertised by the sender when packing NTP frames.
+///
+/// The wire bits are fixed for interoperability: all 10 layer bits claimed, CHSH `1.4142`,
+/// and `729` Heyting triples. They are **sender claims authenticated by the frame MAC/AEAD**,
+/// not proof that layers 2..10 executed on the sender. Receivers must not report these bits as
+/// independently certified layer results.
+pub const SENDER_CLAIMED_WITNESS: u64 = (0x03FF_u64) | (14142_u64 << 16) | (729_u64 << 32);
+
 #[derive(Debug, Clone)]
 pub struct Ntp2UnpackedFrame {
     pub version: u8,
@@ -23,7 +32,7 @@ pub struct Ntp2UnpackedFrame {
     pub boundary_dim: u16,
     pub bulk_ir_dim: u16,
     pub zk_phase_tag: u64,
-    pub certified_10layer_mask: u16,
+    pub claimed_10layer_mask: u16,
     pub chsh_x10000: u16,
     pub heyting_triples: u16,
     pub bulk_ir_state: Vec<f32>,
@@ -65,8 +74,9 @@ fn compute_zk_phase_commitment(vec64: &[f64], nonce: u64) -> u64 {
     keyed_mac64(&phase_q.to_le_bytes(), nonce ^ norm_q)
 }
 
-/// Sanitizes a 64-D Neuralese thought via `SSPJ`, compresses `64 -> 4` via Isometric MERA (`16x`),
-/// attaches the 10-Layer Decalogy attestation witness & `ntp1-zk://` commitment, and signs with `key`.
+/// Sanitizes a 64-D Neuralese thought via `SSPJ`, extracts the `4`-float MERA IR bulk (discarding
+/// the detail stream), attaches the sender-claimed witness and legacy `ntp1-zk://` keyed phase
+/// commitment, and signs with `key`.
 /// Total wire frame size = `52 bytes` (vs `256 bytes` raw `64 x f32`).
 /// Non-finite inputs (`NaN`, `±Inf`) are replaced with `0.0` before sanitization; use
 /// `ntp2_pack_holographic_frame_checked` when strict input rejection is desired.
@@ -80,9 +90,7 @@ pub fn ntp2_pack_holographic_frame(raw_thought: &[f64], session_key: u64) -> Vec
     let zk_tag = compute_zk_phase_commitment(&sanitized, session_key ^ 0x517C_C1B7_2722_0A95);
 
     let flags = FLAG_SSPJ | FLAG_LINDBLAD | FLAG_MERA_16X | FLAG_TOPOS_SHEAF | FLAG_SPLIT_PRIVACY;
-    let witness: u64 = (0x03FF_u64) // All 10 Decalogy layers claimed (bits 0..9)
-        | (14142_u64 << 16)         // Post-Lindblad |S_CHSH| = 1.4142 <= 2.0
-        | (729_u64 << 32);          // 729/729 Grothendieck Heyting triples
+    let witness = SENDER_CLAIMED_WITNESS;
 
     let mut frame = Vec::with_capacity(NTP2_FRAME_LEN);
     frame.extend_from_slice(&NTP2_MAGIC);
@@ -157,7 +165,7 @@ pub fn ntp2_verify_and_unpack(frame: &[u8], session_key: u64) -> Result<Ntp2Unpa
             "NTP/2 v0.1 dimension mismatch: ({boundary_dim}, {bulk_ir_dim}, {n_floats}) != (64, 4, 4)"
         ));
     }
-    // 7. Witness policy + reserved witness bits (bits 10..15 and 48..63 must be zero)
+    // 7. Sender-claimed witness compatibility policy + reserved bits (bits 10..15 and 48..63 zero)
     let zk_phase_tag = u64::from_le_bytes([
         frame[12], frame[13], frame[14], frame[15], frame[16], frame[17], frame[18], frame[19],
     ]);
@@ -167,12 +175,12 @@ pub fn ntp2_verify_and_unpack(frame: &[u8], session_key: u64) -> Result<Ntp2Unpa
     if (witness & 0xFFFF_0000_0000_FC00) != 0 {
         return Err("NTP/2 reserved witness bits non-zero".to_string());
     }
-    let certified_10layer_mask = (witness & 0x03FF) as u16;
+    let claimed_10layer_mask = (witness & 0x03FF) as u16;
     let chsh_x10000 = ((witness >> 16) & 0xFFFF) as u16;
     let heyting_triples = ((witness >> 32) & 0xFFFF) as u16;
 
-    if certified_10layer_mask != 0x03FF || chsh_x10000 > 20000 || heyting_triples != 729 {
-        return Err("NTP/2 10-Layer Mathematical Attestation Policy Violation".to_string());
+    if claimed_10layer_mask != 0x03FF || chsh_x10000 > 20000 || heyting_triples != 729 {
+        return Err("NTP/2 sender-claimed witness compatibility policy violation (not remote attestation)".to_string());
     }
     // 8. Reject non-finite payload floats (NaN, ±Inf)
     let mut bulk_ir_state = Vec::with_capacity(4);
@@ -191,7 +199,7 @@ pub fn ntp2_verify_and_unpack(frame: &[u8], session_key: u64) -> Result<Ntp2Unpa
         boundary_dim,
         bulk_ir_dim,
         zk_phase_tag,
-        certified_10layer_mask,
+        claimed_10layer_mask,
         chsh_x10000,
         heyting_triples,
         bulk_ir_state,
@@ -246,7 +254,7 @@ mod tests {
         let unpacked = ntp2_verify_and_unpack(&frame, key).expect("valid NTP/2 frame");
         assert_eq!(unpacked.boundary_dim, 64);
         assert_eq!(unpacked.bulk_ir_dim, 4);
-        assert_eq!(unpacked.certified_10layer_mask, 0x03FF);
+        assert_eq!(unpacked.claimed_10layer_mask, 0x03FF);
         assert_eq!(unpacked.chsh_x10000, 14142);
         assert_eq!(unpacked.heyting_triples, 729);
         assert_eq!(unpacked.bulk_ir_state.len(), 4);
