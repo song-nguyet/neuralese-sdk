@@ -32,7 +32,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -2757,8 +2757,68 @@ impl Drop for ProxyWorkerPool {
     }
 }
 
-fn respond_saturated(mut stream: TcpStream) {
-    let _ = stream.set_nonblocking(true);
+const SATURATED_DRAIN_LIMIT: usize = 8 * 1024;
+const SATURATED_WRITE_TIMEOUT: Duration = Duration::from_millis(25);
+const SATURATED_LINGER_MAX_CONNS: usize = 32;
+const SATURATED_LINGER_TTL: Duration = Duration::from_millis(250);
+
+struct SaturatedLinger {
+    stream: TcpStream,
+    since: Instant,
+    drained: usize,
+}
+
+fn drain_nonblocking(stream: &mut TcpStream, drained: &mut usize) -> bool {
+    let mut buf = [0u8; 1024];
+    while *drained < SATURATED_DRAIN_LIMIT {
+        let to_read = (SATURATED_DRAIN_LIMIT - *drained).min(buf.len());
+        match stream.read(&mut buf[..to_read]) {
+            Ok(0) => return true,
+            Ok(n) => *drained += n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => return false,
+            Err(_) => return true,
+        }
+    }
+    true
+}
+
+fn write_all_nonblocking_bounded(stream: &mut TcpStream, mut data: &[u8], timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while !data.is_empty() {
+        match stream.write(data) {
+            Ok(0) => break,
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = stream.flush();
+}
+
+fn sweep_saturated_linger(linger: &mut VecDeque<SaturatedLinger>, force_all: bool) {
+    let now = Instant::now();
+    let mut keep = VecDeque::with_capacity(linger.len());
+    while let Some(mut entry) = linger.pop_front() {
+        let done = drain_nonblocking(&mut entry.stream, &mut entry.drained);
+        let expired = now.duration_since(entry.since) >= SATURATED_LINGER_TTL;
+        if force_all || done || expired {
+            drop(entry.stream);
+        } else {
+            keep.push_back(entry);
+        }
+    }
+    *linger = keep;
+}
+
+fn respond_saturated(mut stream: TcpStream) -> Option<SaturatedLinger> {
+    let nonblocking = stream.set_nonblocking(true).is_ok();
     let resp = http_json_response_ext(
         "503 Service Unavailable",
         "Proxy-Saturated",
@@ -2766,7 +2826,26 @@ fn respond_saturated(mut stream: TcpStream) {
         None,
         "Retry-After: 1\r\n",
     );
-    let _ = stream.write(resp.as_bytes());
+    if !nonblocking {
+        let _ = stream.set_write_timeout(Some(SATURATED_WRITE_TIMEOUT));
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+        let _ = stream.shutdown(Shutdown::Write);
+        return None;
+    }
+    // Drain unread request bytes before close so Linux sends FIN instead of RST.
+    let mut drained = 0usize;
+    let mut done = drain_nonblocking(&mut stream, &mut drained);
+    write_all_nonblocking_bounded(&mut stream, resp.as_bytes(), SATURATED_WRITE_TIMEOUT);
+    let _ = stream.shutdown(Shutdown::Write);
+    if !done {
+        done = drain_nonblocking(&mut stream, &mut drained);
+    }
+    if done {
+        None
+    } else {
+        Some(SaturatedLinger { stream, since: Instant::now(), drained })
+    }
 }
 
 fn handle_proxy_connection(mut stream: TcpStream, config: &ProxyConfig, state: &ProxyState) {
@@ -2809,7 +2888,9 @@ fn serve_listener_until(
     shutdown: Option<Arc<AtomicBool>>,
 ) -> Result<(), String> {
     let pool = ProxyWorkerPool::new(max_workers, config, state)?;
+    let mut linger: VecDeque<SaturatedLinger> = VecDeque::new();
     for stream_res in listener.incoming() {
+        sweep_saturated_linger(&mut linger, false);
         if shutdown.as_ref().map_or(false, |flag| flag.load(Ordering::Acquire)) {
             break;
         }
@@ -2818,9 +2899,17 @@ fn serve_listener_until(
             Err(_) => continue,
         };
         if let Err(rejected) = pool.try_submit(stream) {
-            respond_saturated(rejected);
+            if let Some(entry) = respond_saturated(rejected) {
+                while linger.len() >= SATURATED_LINGER_MAX_CONNS {
+                    if let Some(mut oldest) = linger.pop_front() {
+                        let _ = drain_nonblocking(&mut oldest.stream, &mut oldest.drained);
+                    }
+                }
+                linger.push_back(entry);
+            }
         }
     }
+    sweep_saturated_linger(&mut linger, true);
     Ok(())
 }
 
