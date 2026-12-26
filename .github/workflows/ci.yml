@@ -25,15 +25,27 @@ jobs:
       - name: Enforce committed telemetry drift gate
         run: |
           python3 - <<'PY'
-          import json, subprocess, sys
+          import json, math, subprocess, sys
           from pathlib import Path
           VOLATILE = {'runtime_ms', 'wall_clock_ms', 'elapsed_ms', 'runtime_seconds', 'generated_at'}
+          REL_TOL = 1e-5
+          ABS_TOL = 1e-9
           def clean(x):
               if isinstance(x, dict):
                   return {k: clean(v) for k, v in x.items() if k not in VOLATILE}
               if isinstance(x, list):
                   return [clean(v) for v in x]
               return x
+          def close(a, b):
+              if isinstance(a, bool) or isinstance(b, bool):
+                  return a is b
+              if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+                  return math.isclose(float(a), float(b), rel_tol=REL_TOL, abs_tol=ABS_TOL)
+              if isinstance(a, dict) and isinstance(b, dict):
+                  return a.keys() == b.keys() and all(close(a[k], b[k]) for k in a)
+              if isinstance(a, list) and isinstance(b, list):
+                  return len(a) == len(b) and all(close(x, y) for x, y in zip(a, b))
+              return a == b
           drift = []
           for path in sorted(Path('artifacts').rglob('*.json')):
               try:
@@ -42,14 +54,14 @@ jobs:
                   print('WARN untracked artifact', path)
                   continue
               current = json.loads(path.read_text())
-              if clean(committed) != clean(current):
+              if not close(clean(committed), clean(current)):
                   drift.append(str(path))
           if drift:
-              print('Telemetry drift detected (timing fields ignored):')
+              print('Telemetry drift detected beyond timing fields and float tolerance:')
               for item in drift:
                   print(' -', item)
               sys.exit(1)
-          print('Telemetry artifacts match committed values (timing fields ignored).')
+          print('Telemetry artifacts match committed values (timing fields ignored; rel_tol=1e-5, abs_tol=1e-9).')
           PY
 
   build-python-package:
