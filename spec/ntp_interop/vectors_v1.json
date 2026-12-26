@@ -361,6 +361,36 @@
       "version": "v0.1"
     },
     {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "frame_hex": "4e545032021f400004000400b351093fc4205270ff033e37d90200008135983fd95dbbbe193cfe3bccccf93a5edc6025d9b2f622",
+        "unpacked": {
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "version": 2,
+          "zk_phase_tag": 8093567507581456819
+        }
+      },
+      "id": "v01_pack_cos023",
+      "operation": "pack",
+      "params": {
+        "key_hex": "20261216cafebeef"
+      },
+      "thought": "cos023",
+      "version": "v0.1"
+    },
+    {
       "category": "bad_length",
       "expect": {
         "accepted": false
@@ -698,6 +728,42 @@
         "kid": 1
       },
       "thought": "cos023",
+      "version": "v0.2"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "frame_hex": "4e545032031f0100400004000200000000000000b60c95c8695b2746041739bbaac7fb9fff033e37d902000019f8aa3f044696bf193cfe3bccccf93af98092470f07ce8aedfffecbc8c729b3",
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "boundary_dim": 64,
+          "bulk_ir_dim": 4,
+          "bulk_ir_state": [
+            1.3356963396072388,
+            -1.1740117073059082,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 11528027207284365060,
+          "seq_nonce": 2,
+          "version": 3
+        }
+      },
+      "id": "v02_pack_sin019_seq2",
+      "operation": "pack",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "key_hex": "4e657572616c6573652d4e545076302e322d5265664b65792d32303236313221",
+        "kid": 1,
+        "seq_nonce": 2
+      },
+      "thought": "sin019",
       "version": "v0.2"
     },
     {
@@ -1141,6 +1207,40 @@
       "version": "v0.3"
     },
     {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "frame_hex": "4e545032041f0100400004000200000000000000b60c95c8695b27469c46fb8542a4cbd1ff033e37d90200002fe04ed5180163d97bb50aa10f6092c864f77d8bb931e71107a0160c0c266038",
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.3356963396072388,
+            -1.1740117073059082,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "flags": 31,
+          "heyting_triples": 729,
+          "kid": 1,
+          "phase_commit": 15117357179821835932,
+          "seq_nonce": 2,
+          "version": 4
+        }
+      },
+      "id": "v03_pack_sin019_seq2",
+      "operation": "pack",
+      "params": {
+        "basis_descriptor": "neuralese-mera16x-givens0.42-haar4-sspj32-v1",
+        "ikm_hex": "4e657572616c6573652d4e545076302e332d414541444b65792d323032363132",
+        "kid": 1,
+        "seq_nonce": 2
+      },
+      "thought": "sin019",
+      "version": "v0.3"
+    },
+    {
       "category": "bad_length",
       "expect": {
         "accepted": false
@@ -1477,6 +1577,38 @@
       "params": {
         "handshake_id": "bench_psk",
         "role": "server"
+      },
+      "thought": "cos023",
+      "version": "v0.4"
+    },
+    {
+      "category": "positive",
+      "expect": {
+        "accepted": true,
+        "frame_hex": "4e545032051fa2c6400004000100000000000000b60c95c8695b27460fc779dd4b4c73c0ff033e37d9020000ab36203f9f1cec6c3f3287d56a5fc3989710b8b6339263278ffabeef6a58a32c",
+        "unpacked": {
+          "basis_id": 5055109616641576118,
+          "bulk_ir_state": [
+            1.189132809638977,
+            -0.3659503757953644,
+            0.00775862904265523,
+            0.0019058226607739925
+          ],
+          "certified_10layer_mask": 1023,
+          "chsh_x10000": 14142,
+          "epoch": 0,
+          "flags": 31,
+          "heyting_triples": 729,
+          "phase_commit": 13867511566325892879,
+          "seq": 1,
+          "session_id": 50850,
+          "version": 5
+        }
+      },
+      "id": "v04_pack_cos023",
+      "operation": "pack",
+      "params": {
+        "handshake_id": "bench_psk"
       },
       "thought": "cos023",
       "version": "v0.4"

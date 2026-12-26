@@ -11,7 +11,7 @@
       "nonfinite": 7,
       "persistence": 1,
       "policy": 12,
-      "positive": 17,
+      "positive": 21,
       "reflection": 1,
       "replay": 5,
       "reserved_flag": 4,
@@ -20,21 +20,21 @@
     },
     "by_expect": {
       "accepted_false": 70,
-      "accepted_true": 18
+      "accepted_true": 22
     },
     "by_version": {
-      "v0.1": 19,
-      "v0.2": 24,
-      "v0.3": 24,
-      "v0.4": 21
+      "v0.1": 20,
+      "v0.2": 25,
+      "v0.3": 25,
+      "v0.4": 22
     },
-    "total": 88
+    "total": 92
   },
   "generator": "scripts/generate_ntp_interop_vectors.py",
   "note": "Draft pilot corpus for DRAFT-NTP-INTEROP; freeze only after owner review and an independent implementer is identified.",
   "schema": "neuralese.ntp-interop.manifest.v1",
   "status": "draft_corpus_not_frozen_no_claim",
-  "vectors_canonical_sha256": "87228a5100465a0e58cab716e6a99e32ba222e573dd9423062f078b1bbb54b80",
+  "vectors_canonical_sha256": "e6efbfea3822c018136fdc20dfa116bc41a5553960bf25e07ff5b49391beb4ee",
   "vectors_file": "vectors_v1.json",
-  "vectors_file_sha256": "be70eebe94bdff5643dfdcdd00dc633a1b5ecdad8e6f37531cf137144a35d95b"
+  "vectors_file_sha256": "803f0f881e8a7721d70b2948de3514ae92debc01e962bee58390ce07e8fa622d"
 }

@@ -15,10 +15,11 @@ and an independent implementer are recorded.
 | `v0.4` (`0x05`) | 76 B | X25519 handshake + directional AEAD + epoch ratchet + persistent counter |
 
 The corpus lives in `spec/ntp_interop/vectors_v1.json` with hashes in
-`spec/ntp_interop/manifest_v1.json`. It contains 88 vectors (18 expected-accept, 70
+`spec/ntp_interop/manifest_v1.json`. It contains 92 vectors (22 expected-accept, 70
 expected-reject) spanning parser errors, tamper, replay, out-of-window sequences, wrong
-keys/kids/basis, policy violations, non-finite payloads, v0.4 handshake/reflection/epoch
-rotation/persistent counter recovery, and low-order X25519 rejection.
+keys/kids/basis, policy violations, non-finite payloads, deterministic `pack` frame checks for
+every version, v0.4 handshake/reflection/epoch rotation/persistent counter recovery, and low-order
+X25519 rejection.
 
 ## Vector operation model
 
@@ -26,6 +27,7 @@ Each vector has `id`, `version`, `category`, `operation`, optional `thought`/`fr
 and `expect`. Supported operations:
 
 - `verify`: verify `frame_hex` with `params`; expect `accepted` and, on accept, `unpacked` fields.
+- `pack`: pack `thought` with `params`; expect `accepted`, exact `frame_hex`, and `unpacked` fields.
 - `reject_pack`: pack a thought with `thought_override` (`nan`/`inf` at `index`); expect rejection.
 - `handshake` (v0.4): reconstruct a deterministic handshake from `handshakes[handshake_id]`;
   expect `accepted` and `handshake` fields (`session_id`, transcript hash, confirms, public keys,
@@ -51,7 +53,7 @@ for v0.4).
 # Regenerate the corpus + manifest deterministically (writes spec/ntp_interop/)
 python3 scripts/generate_ntp_interop_vectors.py
 
-# Run the 88-vector corpus against the bundled reference Python SDK
+# Run the 92-vector corpus against the bundled reference Python SDK
 python3 scripts/run_ntp_interop_conformance.py --out artifacts/ntp_interop_report.json
 
 # Run the deterministic 10,000-case self-consistency/fuzz harness (seed 20261226)
@@ -60,8 +62,10 @@ python3 scripts/fuzz_ntp_interop.py --seed 20261226 --cases 10000 \
 ```
 
 The runner refuses to execute if either the file SHA-256 or canonical JSON SHA-256 of the corpus
-does not match the manifest. Fuzz reports include a deterministic `outcomes_sha256` so reruns can
-be compared.
+does not match the manifest, and rejects in-memory corpora that were not loaded via
+`load_corpus()`. Conformance reports record corpus file/canonical/manifest hashes and the source
+commit. Fuzz reports record a config hash, an input-stream hash over generated cases, a detailed
+outcome hash (including per-case input digests), and the source commit so reruns can be compared.
 
 ## Independence and badge rule
 

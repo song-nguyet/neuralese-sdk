@@ -12,6 +12,8 @@ import math
 import random
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
+from .ntp_interop import canonical_json_sha256, detect_source_commit
+
 from .ntp02 import (
     DEFAULT_BASIS_DESCRIPTOR,
     DEFAULT_NTP02_KEY32,
@@ -142,10 +144,16 @@ def run_fuzz(seed: int = 20261226, cases: int = 10000) -> Dict[str, Any]:
     failures: List[Dict[str, Any]] = []
     counts = {"passed": 0, "failed": 0}
     outcomes_hash = hashlib.sha256()
+    inputs_hash = hashlib.sha256()
+    config_sha = canonical_json_sha256({
+        "generator_version": FUZZ_GENERATOR_VERSION,
+        "seed": int(seed),
+        "cases": int(cases),
+    })
     v04_client, v04_server = _v04_pair()
     v04_seen = 0
 
-    def record(idx: int, version: str, category: str, passed: bool, detail: str = "") -> None:
+    def record(idx: int, version: str, category: str, passed: bool, detail: str, material: str) -> None:
         per_version[version]["cases"] += 1
         cat = categories.setdefault(category, {"cases": 0, "passed": 0, "failed": 0})
         cat["cases"] += 1
@@ -164,7 +172,12 @@ def run_fuzz(seed: int = 20261226, cases: int = 10000) -> Dict[str, Any]:
                     "category": category,
                     "detail": detail,
                 })
-        outcomes_hash.update(f"{idx}|{version}|{category}|{int(passed)}\n".encode("ascii"))
+        input_digest = hashlib.sha256(f"{idx}|{version}|{category}|{material}".encode("utf-8")).hexdigest()
+        inputs_hash.update((input_digest + "\n").encode("ascii"))
+        detail_digest = hashlib.sha256(detail.encode("utf-8")).hexdigest()[:16]
+        outcomes_hash.update(
+            f"{idx}|{version}|{category}|{int(passed)}|{input_digest}|{detail_digest}\n".encode("ascii")
+        )
 
     for idx in range(cases):
         version = versions[idx % 4]
@@ -172,6 +185,7 @@ def run_fuzz(seed: int = 20261226, cases: int = 10000) -> Dict[str, Any]:
         passed = True
         detail = ""
         category = "roundtrip"
+        thought: List[float] = []
         if version == "v0.1":
             thought = _thought(rng)
             frame = ntp2_pack_holographic_frame(thought, DEFAULT_NTP2_KEY)
@@ -359,12 +373,14 @@ def run_fuzz(seed: int = 20261226, cases: int = 10000) -> Dict[str, Any]:
                         passed, detail = _must_reject(lambda: v04_client.verify_and_unpack(frame))
                 except Exception as exc:
                     passed, detail = False, f"valid v0.4 frame failed: {type(exc).__name__}: {exc}"
-        record(idx, version, category, passed, detail)
+        material = f"{idx}|{version}|{pick}|{rng.getstate()!r}|{thought!r}"
+        record(idx, version, category, passed, detail, material)
 
     return {
         "schema_version": FUZZ_SCHEMA,
         "study_id": "DRAFT-NTP-INTEROP",
         "generator_version": FUZZ_GENERATOR_VERSION,
+        "source_commit": detect_source_commit(),
         "seed": int(seed),
         "cases_requested": int(cases),
         "cases_executed": int(cases),
@@ -374,6 +390,8 @@ def run_fuzz(seed: int = 20261226, cases: int = 10000) -> Dict[str, Any]:
         "counts": counts,
         "per_version": per_version,
         "categories": categories,
+        "config_sha256": config_sha,
+        "inputs_sha256": inputs_hash.hexdigest(),
         "outcomes_sha256": outcomes_hash.hexdigest(),
         "all_passed": counts["failed"] == 0,
         "failures": failures,

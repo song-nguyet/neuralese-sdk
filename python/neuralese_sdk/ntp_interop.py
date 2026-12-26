@@ -11,6 +11,9 @@ import dataclasses
 import hashlib
 import json
 import math
+import os
+import re
+import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -45,6 +48,25 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def detect_source_commit() -> str:
+    """Return the current git commit if available, else an env override or 'unknown'."""
+    env = os.environ.get("NEURALESE_SOURCE_COMMIT", "").strip()
+    if re.match(r"^[0-9a-f]{7,40}$", env):
+        return env
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=2.0,
+        )
+        if out.returncode == 0:
+            commit = out.stdout.strip()
+            if re.match(r"^[0-9a-f]{7,40}$", commit):
+                return commit
+    except Exception:
+        pass
+    return "unknown"
+
+
 def load_corpus(vectors_path: Path | str, manifest_path: Optional[Path | str] = None) -> Dict[str, Any]:
     """Load the vector corpus and refuse to run unless the manifest hashes match."""
     vpath = Path(vectors_path)
@@ -62,7 +84,7 @@ def load_corpus(vectors_path: Path | str, manifest_path: Optional[Path | str] = 
         raise ValueError("vector corpus schema mismatch")
     if not isinstance(manifest, dict) or manifest.get("schema") != MANIFEST_SCHEMA:
         raise ValueError("vector manifest schema mismatch")
-    if manifest.get("vectors_file") not in (None, vpath.name):
+    if manifest.get("vectors_file") != vpath.name:
         raise ValueError("manifest vectors_file does not match corpus filename")
     actual_file_sha = file_sha256(vpath)
     if manifest.get("vectors_file_sha256") != actual_file_sha:
@@ -70,9 +92,44 @@ def load_corpus(vectors_path: Path | str, manifest_path: Optional[Path | str] = 
     actual_canonical = canonical_json_sha256(payload)
     if manifest.get("vectors_canonical_sha256") != actual_canonical:
         raise ValueError("vector corpus canonical SHA-256 mismatch against manifest")
-    counts = manifest.get("counts", {})
-    if isinstance(counts, dict) and "total" in counts and int(counts["total"]) != len(payload.get("vectors", [])):
+    vectors = payload.get("vectors")
+    if not isinstance(vectors, list) or not vectors:
+        raise ValueError("vector corpus has no vectors")
+    counts = manifest.get("counts")
+    if not isinstance(counts, dict) or counts.get("total") != len(vectors):
         raise ValueError("manifest total count does not match vector corpus")
+    actual_by_version: Dict[str, int] = {}
+    actual_by_expect = {"accepted_true": 0, "accepted_false": 0}
+    actual_by_category: Dict[str, int] = {}
+    for vec in vectors:
+        if not isinstance(vec, dict):
+            raise ValueError("vector corpus entries must be objects")
+        version = str(vec.get("version"))
+        category = str(vec.get("category"))
+        actual_by_version[version] = actual_by_version.get(version, 0) + 1
+        actual_by_category[category] = actual_by_category.get(category, 0) + 1
+        expect = vec.get("expect")
+        if not isinstance(expect, dict) or not isinstance(expect.get("accepted"), bool):
+            raise ValueError("vector entry missing boolean expect.accepted")
+        key = "accepted_true" if expect["accepted"] else "accepted_false"
+        actual_by_expect[key] += 1
+    for name, actual in (
+        ("by_version", actual_by_version),
+        ("by_expect", actual_by_expect),
+        ("by_category", actual_by_category),
+    ):
+        claimed = counts.get(name)
+        if not isinstance(claimed, dict) or {str(k): int(v) for k, v in claimed.items()} != dict(sorted(actual.items())):
+            raise ValueError(f"manifest counts.{name} does not match vector corpus")
+    payload["_verification"] = {
+        "verified": True,
+        "vectors_file": vpath.name,
+        "vectors_file_sha256": actual_file_sha,
+        "vectors_canonical_sha256": actual_canonical,
+        "manifest_file": mpath.name,
+        "manifest_sha256": file_sha256(mpath),
+        "generator": manifest.get("generator"),
+    }
     return payload
 
 
@@ -216,6 +273,37 @@ class ReferencePythonTarget:
                 self.last_error = str(exc)
                 return {"accepted": False, "error": str(exc)}
             return {"accepted": True}
+        if op == "pack":
+            thought = _make_thought(corpus, vector)
+            try:
+                if version == "v0.1":
+                    key = _key_int(params)
+                    frame = ntp2_pack_holographic_frame(thought, key)
+                    unp = ntp2_verify_and_unpack(frame, key)
+                elif version == "v0.2":
+                    key = _key_bytes(params)
+                    kid = int(params.get("kid", 1))
+                    seq = int(params.get("seq_nonce", 1))
+                    basis = _basis_bytes(params)
+                    frame = ntp02_pack_frame(thought, key, kid, seq, basis)
+                    unp = ntp02_verify_and_unpack(frame, kid, key, basis)
+                elif version == "v0.3":
+                    ikm = _ikm_bytes(params)
+                    kid = int(params.get("kid", 1))
+                    seq = int(params.get("seq_nonce", 1))
+                    basis = _basis_bytes(params)
+                    frame = ntp03_pack_frame(thought, ikm, kid, seq, basis)
+                    unp = ntp03_verify_and_unpack(frame, kid, ikm, basis)
+                elif version == "v0.4":
+                    client, server = self._v04_sessions_for(corpus, params)
+                    frame = client.pack_frame(thought)
+                    unp = server.verify_and_unpack(frame)
+                else:
+                    raise ValueError(f"unsupported version {version!r}")
+            except ValueError as exc:
+                self.last_error = str(exc)
+                return {"accepted": False, "error": str(exc)}
+            return {"accepted": True, "frame_hex": frame.hex(), "unpacked": _unpacked_to_dict(unp)}
         if op == "handshake":
             hid = str(params["handshake_id"])
             _client, _server, tr_c, tr_s = _v04_pair(corpus, hid)
@@ -373,7 +461,17 @@ def _compare_value(actual: Any, expected: Any, path: str) -> List[str]:
             errors.append(f"{path}: expected number {expected!r}, got {actual!r}")
             return errors
         if isinstance(expected, int):
-            if int(actual) != expected:
+            if isinstance(actual, bool) or not isinstance(actual, (int, float)):
+                errors.append(f"{path}: expected integer {expected!r}, got {actual!r}")
+                return errors
+            if isinstance(actual, float):
+                if not math.isfinite(actual) or not actual.is_integer():
+                    errors.append(f"{path}: expected integer {expected!r}, got {actual!r}")
+                    return errors
+                actual_int = int(actual)
+            else:
+                actual_int = actual
+            if actual_int != expected:
                 errors.append(f"{path}: expected {expected!r}, got {actual!r}")
         else:
             if not math.isfinite(float(actual)) or not math.isclose(float(actual), float(expected), rel_tol=1e-6, abs_tol=1e-6):
@@ -406,6 +504,12 @@ def _compare_value(actual: Any, expected: Any, path: str) -> List[str]:
 
 
 def run_conformance(corpus: Mapping[str, Any], target: Optional[Any] = None) -> Dict[str, Any]:
+    verification = corpus.get("_verification")
+    if not isinstance(verification, dict) or verification.get("verified") is not True:
+        raise ValueError("corpus must be loaded via load_corpus() and manifest-verified before running")
+    core_corpus = {k: v for k, v in corpus.items() if k != "_verification"}
+    if canonical_json_sha256(core_corpus) != verification.get("vectors_canonical_sha256"):
+        raise ValueError("corpus changed after manifest verification")
     target = target or ReferencePythonTarget()
     vectors = list(corpus.get("vectors", []))
     per_version: Dict[str, Dict[str, int]] = {
@@ -445,7 +549,10 @@ def run_conformance(corpus: Mapping[str, Any], target: Optional[Any] = None) -> 
         if "accepted" not in result:
             mismatches.append("result missing 'accepted' field")
         else:
-            mismatches.extend(_compare_value(result, expect, "$"))
+            try:
+                mismatches.extend(_compare_value(result, expect, "$"))
+            except Exception as exc:
+                mismatches.append(f"comparison error: {type(exc).__name__}: {exc}")
         passed = not mismatches
         if passed:
             counts["passed"] += 1
@@ -476,11 +583,19 @@ def run_conformance(corpus: Mapping[str, Any], target: Optional[Any] = None) -> 
             "independent": bool(getattr(target, "independent", False)),
             "language": getattr(target, "language", "unknown"),
         },
+        "source_commit": detect_source_commit(),
         "corpus": {
             "schema": corpus.get("schema"),
             "corpus_version": corpus.get("corpus_version"),
             "status": corpus.get("status"),
             "vector_count": len(vectors),
+            "verified": True,
+            "vectors_file": verification.get("vectors_file"),
+            "vectors_file_sha256": verification.get("vectors_file_sha256"),
+            "vectors_canonical_sha256": verification.get("vectors_canonical_sha256"),
+            "manifest_file": verification.get("manifest_file"),
+            "manifest_sha256": verification.get("manifest_sha256"),
+            "generator": verification.get("generator"),
         },
         "counts": counts,
         "per_version": per_version,

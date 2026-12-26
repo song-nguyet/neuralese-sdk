@@ -203,11 +203,14 @@ def build_corpus() -> Dict[str, Any]:
         )
 
     base01 = ntp2_pack_holographic_frame(thoughts["cos023"], DEFAULT_NTP2_KEY)
+    pack01_unp = ntp2_verify_and_unpack(base01, DEFAULT_NTP2_KEY)
     vectors.extend([
         make_v01("cos023_seq1", "cos023"),
         make_v01("sin019", "sin019"),
         make_v01("short_input", "sparse_short"),
         make_v01("zeros", "zeros64"),
+        _vec("v01_pack_cos023", "v0.1", "positive", operation="pack", thought="cos023", params=v01_params,
+             expect={"accepted": True, "frame_hex": base01.hex(), "unpacked": _unpacked(pack01_unp)}),
         _vec("v01_truncated_51", "v0.1", "bad_length", frame=base01[:-1], params=v01_params, expect={"accepted": False}),
         _vec("v01_oversized_53", "v0.1", "bad_length", frame=base01 + b"\x00", params=v01_params, expect={"accepted": False}),
         _vec("v01_bad_magic", "v0.1", "bad_magic", frame=bytes([base01[0] ^ 1]) + base01[1:], params=v01_params, expect={"accepted": False}),
@@ -245,11 +248,16 @@ def build_corpus() -> Dict[str, Any]:
         )
 
     base02 = ntp02_pack_frame(thoughts["cos023"], v02_key, DEFAULT_NTP02_KEY_ID, 1, DEFAULT_BASIS_DESCRIPTOR)
+    pack02 = ntp02_pack_frame(thoughts["sin019"], v02_key, DEFAULT_NTP02_KEY_ID, 2, DEFAULT_BASIS_DESCRIPTOR)
+    pack02_unp = ntp02_verify_and_unpack(pack02, DEFAULT_NTP02_KEY_ID, v02_key, DEFAULT_BASIS_DESCRIPTOR)
     vectors.extend([
         make_v02("cos023_seq1", "cos023", 1),
         make_v02("sin019_seq2", "sin019", 2),
         make_v02("short_input_seq3", "sparse_short", 3),
         make_v02("max_seq_48bit", "cos023", (1 << 48) - 1),
+        _vec("v02_pack_sin019_seq2", "v0.2", "positive", operation="pack", thought="sin019",
+             params={**v02_params, "seq_nonce": 2},
+             expect={"accepted": True, "frame_hex": pack02.hex(), "unpacked": _unpacked(pack02_unp)}),
         _vec("v02_truncated_75", "v0.2", "bad_length", frame=base02[:-1], params=v02_params, expect={"accepted": False}),
         _vec("v02_oversized_77", "v0.2", "bad_length", frame=base02 + b"\x00", params=v02_params, expect={"accepted": False}),
         _vec("v02_bad_magic", "v0.2", "bad_magic", frame=bytes([base02[0] ^ 1]) + base02[1:], params=v02_params, expect={"accepted": False}),
@@ -302,11 +310,16 @@ def build_corpus() -> Dict[str, Any]:
         )
 
     base03 = ntp03_pack_frame(thoughts["cos023"], v03_ikm, DEFAULT_NTP03_KEY_ID, 1, DEFAULT_BASIS_DESCRIPTOR)
+    pack03 = ntp03_pack_frame(thoughts["sin019"], v03_ikm, DEFAULT_NTP03_KEY_ID, 2, DEFAULT_BASIS_DESCRIPTOR)
+    pack03_unp = ntp03_verify_and_unpack(pack03, DEFAULT_NTP03_KEY_ID, v03_ikm, DEFAULT_BASIS_DESCRIPTOR)
     vectors.extend([
         make_v03("cos023_seq1", "cos023", 1),
         make_v03("sin019_seq2", "sin019", 2),
         make_v03("short_input_seq3", "sparse_short", 3),
         make_v03("large_seq", "cos023", (1 << 40) + 7),
+        _vec("v03_pack_sin019_seq2", "v0.3", "positive", operation="pack", thought="sin019",
+             params={**v03_params, "seq_nonce": 2},
+             expect={"accepted": True, "frame_hex": pack03.hex(), "unpacked": _unpacked(pack03_unp)}),
         _vec("v03_truncated_75", "v0.3", "bad_length", frame=base03[:-1], params=v03_params, expect={"accepted": False}),
         _vec("v03_oversized_77", "v0.3", "bad_length", frame=base03 + b"\x00", params=v03_params, expect={"accepted": False}),
         _vec("v03_bad_magic", "v0.3", "bad_magic", frame=bytes([base03[0] ^ 1]) + base03[1:], params=v03_params, expect={"accepted": False}),
@@ -347,6 +360,11 @@ def build_corpus() -> Dict[str, Any]:
     vectors.append(_vec(
         "v04_cos023_epoch0_seq1", "v0.4", "positive", frame=base04, thought="cos023", params=v04_params,
         expect={"accepted": True, "unpacked": _unpacked(unp04)},
+    ))
+    vectors.append(_vec(
+        "v04_pack_cos023", "v0.4", "positive", operation="pack", thought="cos023",
+        params={"handshake_id": "bench_psk"},
+        expect={"accepted": True, "frame_hex": base04.hex(), "unpacked": _unpacked(unp04)},
     ))
     c_b2, s_b2 = _v04_sessions(bench)
     c_b2.pack_frame(thoughts["cos023"])
