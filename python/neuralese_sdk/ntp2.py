@@ -18,6 +18,9 @@ NTP2_MAGIC = b"NTP2"
 NTP2_VERSION = 0x02
 NTP2_FRAME_LEN = 52
 DEFAULT_NTP2_KEY = 0x20261216CAFEBEEF
+# Fixed compatibility witness: sender-claimed 10-layer/CHSH/Heyting bits, authenticated by the
+# frame tag only. It is not proof that the sender executed the claimed layers.
+SENDER_CLAIMED_WITNESS = 0x03FF | (14142 << 16) | (729 << 32)
 
 FLAG_SSPJ = 0x01
 FLAG_LINDBLAD = 0x02
@@ -36,7 +39,7 @@ class Ntp2UnpackedFrame:
     boundary_dim: int
     bulk_ir_dim: int
     zk_phase_tag: int
-    certified_10layer_mask: int
+    claimed_10layer_mask: int
     chsh_x10000: int
     heyting_triples: int
     bulk_ir_state: Tuple[float, float, float, float]
@@ -167,7 +170,7 @@ def ntp2_pack_holographic_frame(raw_thought: Sequence[float], session_key: int =
     zk_tag = _compute_zk_phase_commitment(sanitized, (session_key ^ 0x517CC1B727220A95) & MASK64)
 
     flags = FLAG_SSPJ | FLAG_LINDBLAD | FLAG_MERA_16X | FLAG_TOPOS_SHEAF | FLAG_SPLIT_PRIVACY
-    witness = 0x03FF | (14142 << 16) | (729 << 32)
+    witness = SENDER_CLAIMED_WITNESS
 
     header_and_payload = struct.pack(
         "<4sBBHHHQQ4f",
@@ -217,7 +220,7 @@ def ntp2_verify_and_unpack(frame: bytes, session_key: int = DEFAULT_NTP2_KEY) ->
     chsh_x10000 = (witness >> 16) & 0xFFFF
     heyting = (witness >> 32) & 0xFFFF
     if mask10 != 0x03FF or chsh_x10000 > 20000 or heyting != 729:
-        raise ValueError("NTP/2 10-layer attestation policy violation")
+        raise ValueError("NTP/2 sender-claimed witness compatibility policy violation (not remote attestation)")
 
     floats = struct.unpack("<4f", frame[28:44])
     for idx, val in enumerate(floats):
@@ -230,7 +233,7 @@ def ntp2_verify_and_unpack(frame: bytes, session_key: int = DEFAULT_NTP2_KEY) ->
         boundary_dim=boundary_dim,
         bulk_ir_dim=bulk_ir_dim,
         zk_phase_tag=zk_tag,
-        certified_10layer_mask=mask10,
+        claimed_10layer_mask=mask10,
         chsh_x10000=chsh_x10000,
         heyting_triples=heyting,
         bulk_ir_state=(floats[0], floats[1], floats[2], floats[3]),
