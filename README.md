@@ -1,5 +1,8 @@
 # NEURALESE-SDK v4.2.0 — `NTP` Frames v0.1–v0.4 (52B / 76B HMAC / 76B AEAD / 76B X25519 Forward-Secret), WebGPU WGSL, Unified 10-Layer Rust CLI, Pure-Python Wheel, MCP & SSPJ Firewall Proxy v1 (`127.0.0.1:17890`)
 
+> 📖 **[Neuralese-SDK Explained — full scientific explainer (EN/VI) / Giải thích khoa học đầy đủ song ngữ Anh–Việt](https://song-nguyet.github.io/neuralese-sdk-explained.html)** ([mirror in this repo's Pages](https://song-nguyet.github.io/neuralese-sdk/explained.html))
+
+
 <p align="center">
   <a href="https://github.com/song-nguyet/neuralese-sdk/actions"><img src="https://img.shields.io/github/actions/workflow/status/song-nguyet/neuralese-sdk/ci.yml?branch=main&label=10-Layer%20Decalogy%20SDK%20CI" alt="CI Status" /></a>
   <a href="https://song-nguyet.github.io/neuralese-sdk/"><img src="https://img.shields.io/badge/Interactive%20NTP%2F2%20%26%20WGSL%20Playground-GitHub%20Pages-38bdf8" alt="Playground" /></a>
