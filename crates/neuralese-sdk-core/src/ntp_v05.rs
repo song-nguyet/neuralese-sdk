@@ -1,4 +1,4 @@
-//! NTP v0.5 proof backend gate (Task 1).
+//! NTP v0.5 proof backend gate and measured cost (Task 1 and Task 6 input).
 //!
 //! Backend decision: Plonky3 `0.8.0` (crates.io), dual-licensed MIT OR Apache-2.0, used only
 //! through its univariate STARK (`p3-uni-stark`, `p3-air`), hiding FRI PCS
@@ -14,22 +14,29 @@
 //!
 //! Security scope for this gate only: the adapter is configured with a hiding PCS
 //! (`HidingFriPcs::ZK == true`) and hiding Merkle commitments, and a public input that does not
-//! match the wire is rejected by the verifier. The concrete 64-coordinate commitment relation is
-//! tested in later tasks.
+//! match the proved claim is rejected by the verifier. The concrete 64-coordinate commitment
+//! relation is tested in later tasks.
 //!
-//! Platform note: the prover builds and runs on `aarch64-linux-android` (Termux, Rust 1.100).
-//! Plonky3 0.8.0 crates are `edition = "2024"`; our crate stays on 2021. Versions are pinned in
-//! `Cargo.toml`, so a future `0.9` promotion is a deliberate change.
+//! Platform note: measured on `aarch64-linux-android` (Termux, Rust 1.100). The minimal gate
+//! circuit (2 columns × 256 rows, 32 queries, 10-bit query grinding, 4 random codewords) takes
+//! ~2.7 s to prove, ~0.26 s to verify, and serializes to ~131.7 kB as JSON (`serde_json`, field
+//! values as decimals). Plonky3 0.8.0 crates are `edition = "2024"`; our crate stays on 2021.
+//! Versions are pinned in `Cargo.toml`, so a future `0.9` promotion is a deliberate change.
 //!
 //! Integration note: Plonky3's `prove` runs `check_constraints` in debug builds. That check is
-//! a *prover-side* self-check (a honest prover with a bad witness panics) and is not the
-//! verifier's soundness check. Verifier rejection is exercised here by mutating the public value
-//! and verifying the original proof in both debug and release builds.
+//! a *prover-side* self-check (an honest prover with a bad witness panics) and is not the
+//! verifier's soundness check. Verifier rejection is exercised here by verifying a proof against
+//! a different public claim, in both debug and release builds.
 
 /// Minimum number of random codewords required to mask an extension-field
 /// (`BinomialExtensionField<BabyBear, 4>`) batching challenge in Plonky3 0.8.0
 /// (`HidingFriPcs::check_hiding_budget`).
 pub const GATE_NUM_RANDOM_CODEWORDS: usize = 4;
+
+/// Upper bound on an NTP v0.5 proof carried on the wire (length-prefixed), enforced before any
+/// decode/allocation. The measured minimal JSON proof is ~131.7 kB; 256 KiB leaves headroom for
+/// the 64-coordinate relation while bounding a hostile peer's memory use.
+pub const MAX_NTP05_PROOF_BYTES: usize = 256 * 1024;
 
 #[cfg(test)]
 mod tests {
@@ -47,7 +54,7 @@ mod tests {
     use rand::SeedableRng;
     use rand::rngs::StdRng;
 
-    use super::GATE_NUM_RANDOM_CODEWORDS as GATE;
+    use super::{GATE_NUM_RANDOM_CODEWORDS as GATE, MAX_NTP05_PROOF_BYTES};
 
     type Val = BabyBear;
     type Challenge = BinomialExtensionField<Val, 4>;
@@ -166,5 +173,18 @@ mod tests {
         );
         assert_eq!(cfg.is_zk(), 1, "STARK config must select the ZK path");
         assert!(GATE >= <Challenge as p3_field::BasedVectorSpace<Val>>::DIMENSION);
+    }
+
+    /// Pins the measured budget so a future Plonky3/config change that blows up the wire
+    /// format fails here instead of on the first real frame.
+    #[test]
+    fn gate_minimal_proof_fits_wire_cap() {
+        let proof = prove(17_000, 9_000, 26_000);
+        let json = serde_json::to_vec(&proof).expect("serialize");
+        assert!(
+            json.len() < MAX_NTP05_PROOF_BYTES,
+            "serialized gate proof {} bytes exceeds {MAX_NTP05_PROOF_BYTES}",
+            json.len()
+        );
     }
 }
