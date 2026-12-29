@@ -5,4 +5,20 @@ edition = "2021"
 license = "MIT"
 description = "Unified 10-Layer Post-Language AI Decalogy Rust SDK, Zero-Dep Safetensors BF16/F32 Runner, Native MCP Server & Local HTTP Firewall Proxy"
 
+# NTP v0.5 (wire 0x06) adds the first non-zero dependency: the Plonky3 0.8.0 proving toolkit
+# (MIT OR Apache-2.0), used only by `ntp_v05` for a hiding-FRI zero-knowledge proof of a hidden
+# 64-coordinate vector commitment. v0.1-v0.4 paths remain dependency-free at the source level.
 [dependencies]
+p3-air = "0.8.0"
+p3-baby-bear = "0.8.0"
+p3-challenger = "0.8.0"
+p3-commit = "0.8.0"
+p3-dft = "0.8.0"
+p3-field = "0.8.0"
+p3-fri = "0.8.0"
+p3-keccak = "0.8.0"
+p3-matrix = "0.8.0"
+p3-merkle-tree = "0.8.0"
+p3-symmetric = "0.8.0"
+p3-uni-stark = "0.8.0"
+rand = "0.10"
