@@ -16,7 +16,7 @@
 // 2.7 s, verifies in about 0.26 s, and serializes to about 131.7 kB as JSON (`serde_json`).
 
 use p3_baby_bear::BabyBear;
-use p3_field::{PrimeCharacteristicRing, PrimeField32};
+use p3_field::PrimeField32;
 use p3_symmetric::Permutation;
 
 /// Wire version for NTP v0.5 frames (`0x06`). NTP v0.4 stays at `0x05`.
@@ -230,6 +230,141 @@ pub fn sponge_transcript(
 /// Number of Poseidon2 permutations required for a v0.5 commitment.
 pub const NTP05_SPONGE_BLOCKS: usize = (1 + NTP05_COMMIT_DOMAIN.len() + 16 + NTP05_COORDS * 4).div_ceil(NTP05_POSEIDON2_WIDTH - 1);
 
+// ---------------------------------------------------------------------------------------------
+// Poseidon2 round trace (Task 3)
+// ---------------------------------------------------------------------------------------------
+
+/// Width of a Poseidon2 state and the external round count per half.
+pub const NTP05_ROUNDS_EXTERNAL: usize = 4;
+/// Internal (partial-round) count for BabyBear width 16.
+pub const NTP05_ROUNDS_INTERNAL: usize = 13;
+/// Total rounds per permutation.
+pub const NTP05_ROUNDS_PERM: usize = 2 * NTP05_ROUNDS_EXTERNAL + NTP05_ROUNDS_INTERNAL;
+/// S-box degree (`x^7`).
+pub const NTP05_SBOX_DEGREE: u64 = 7;
+
+/// One round of a Poseidon2 permutation as the AIR will constrain it.
+///
+/// `input` is the state entering the round (after the previous linear layer / absorption),
+/// `after_sbox` is `sbox(input[i] + rc)` for each element the round touches, and `output` is the
+/// state after the round's linear layer. External rounds touch all 16 elements; internal rounds
+/// touch element 0 only, and `after_sbox` holds 16 zeros elsewhere.
+#[derive(Debug, Clone)]
+pub struct Poseidon2Round {
+    pub input: [BabyBear; NTP05_POSEIDON2_WIDTH],
+    pub after_sbox: [BabyBear; NTP05_POSEIDON2_WIDTH],
+    pub output: [BabyBear; NTP05_POSEIDON2_WIDTH],
+}
+
+/// All rounds of one permutation, in execution order (4 external, 13 internal, 4 external),
+/// with the state fed into the permutation and the state it produces.
+#[derive(Debug, Clone)]
+pub struct Poseidon2Rounds {
+    pub input: [BabyBear; NTP05_POSEIDON2_WIDTH],
+    pub rounds: Vec<Poseidon2Round>,
+    pub output: [BabyBear; NTP05_POSEIDON2_WIDTH],
+}
+
+fn sbox_value(x: BabyBear) -> BabyBear {
+    use p3_field::PrimeCharacteristicRing;
+    let x2 = x.square();
+    let x3 = x2 * x;
+    let x6 = x3.square();
+    x6 * x
+}
+
+fn external_linear(state: &mut [BabyBear; NTP05_POSEIDON2_WIDTH]) {
+    use p3_baby_bear::GenericPoseidon2LinearLayersBabyBear as Layers;
+    use p3_poseidon2::GenericPoseidon2LinearLayers;
+    Layers::external_linear_layer(state);
+}
+
+fn internal_linear(state: &mut [BabyBear; NTP05_POSEIDON2_WIDTH]) {
+    use p3_baby_bear::GenericPoseidon2LinearLayersBabyBear as Layers;
+    use p3_poseidon2::GenericPoseidon2LinearLayers;
+    Layers::internal_linear_layer(state);
+}
+
+fn run_external_rounds(
+    state: &mut [BabyBear; NTP05_POSEIDON2_WIDTH],
+    constants: &[[BabyBear; NTP05_POSEIDON2_WIDTH]; NTP05_ROUNDS_EXTERNAL],
+    linear_first: bool,
+    rounds: &mut Vec<Poseidon2Round>,
+) {
+    if linear_first {
+        external_linear(state);
+    }
+    for rc in constants {
+        let input = *state;
+        let mut after_sbox = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+        for index in 0..NTP05_POSEIDON2_WIDTH {
+            after_sbox[index] = sbox_value(state[index] + rc[index]);
+        }
+        *state = after_sbox;
+        external_linear(state);
+        rounds.push(Poseidon2Round {
+            input,
+            after_sbox,
+            output: *state,
+        });
+    }
+}
+
+fn run_internal_rounds(
+    state: &mut [BabyBear; NTP05_POSEIDON2_WIDTH],
+    rounds: &mut Vec<Poseidon2Round>,
+) {
+    for rc in p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_INTERNAL.iter() {
+        let input = *state;
+        let mut after_sbox = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+        after_sbox[0] = sbox_value(state[0] + *rc);
+        state[0] = after_sbox[0];
+        internal_linear(state);
+        rounds.push(Poseidon2Round {
+            input,
+            after_sbox,
+            output: *state,
+        });
+    }
+}
+
+/// Compute one Poseidon2 permutation together with every round's input, S-box outputs and output.
+///
+/// The final state must equal `default_babybear_poseidon2_16().permute(input)`; that is asserted
+/// by `rounds_match_native_permutation` and is the contract the AIR will enforce.
+pub fn poseidon2_rounds(input: [BabyBear; NTP05_POSEIDON2_WIDTH]) -> Poseidon2Rounds {
+    let mut state = input;
+    let mut rounds = Vec::with_capacity(NTP05_ROUNDS_PERM);
+    run_external_rounds(
+        &mut state,
+        &p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL,
+        true,
+        &mut rounds,
+    );
+    run_internal_rounds(&mut state, &mut rounds);
+    run_external_rounds(
+        &mut state,
+        &p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_EXTERNAL_FINAL,
+        false,
+        &mut rounds,
+    );
+    Poseidon2Rounds {
+        input: rounds.first().map(|r| r.input).unwrap_or(input),
+        rounds,
+        output: state,
+    }
+}
+
+/// Every permutation of a v0.5 commitment, with all rounds, in sponge order.
+pub fn commitment_rounds(
+    vector: &[f64; NTP05_COORDS],
+    context: &Ntp05Context,
+) -> Result<Vec<Poseidon2Rounds>, String> {
+    let transcript = sponge_transcript(vector, context)?;
+    Ok(transcript.inputs.iter().map(|state| poseidon2_rounds(*state)).collect())
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,6 +487,44 @@ mod tests {
         assert_eq!(transcript.commitment, ntp05_commitment(&vector, &c).unwrap());
         assert_eq!(transcript.inputs.len(), NTP05_SPONGE_BLOCKS);
         assert_eq!(transcript.outputs.len(), NTP05_SPONGE_BLOCKS);
+    }
+
+    #[test]
+    fn rounds_match_native_permutation() {
+        let perm = p3_baby_bear::default_babybear_poseidon2_16();
+        for seed in 0..4u32 {
+            let mut input = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+            for (index, slot) in input.iter_mut().enumerate() {
+                *slot = BabyBear::new((seed * 97 + index as u32 * 13) % 1000);
+            }
+            let native: Vec<u32> = perm
+                .permute(input)
+                .iter()
+                .map(|v| v.as_canonical_u32())
+                .collect();
+            let mine: Vec<u32> = poseidon2_rounds(input)
+                .output
+                .iter()
+                .map(|v| v.as_canonical_u32())
+                .collect();
+            assert_eq!(mine, native, "permutation {seed}");
+        }
+    }
+
+    #[test]
+    fn each_round_links_to_the_next() {
+        let rounds = poseidon2_rounds([BabyBear::new(11); NTP05_POSEIDON2_WIDTH]);
+        assert_eq!(rounds.rounds.len(), NTP05_ROUNDS_PERM);
+        let mut state = rounds.input;
+        for round in &rounds.rounds {
+            let input: Vec<u32> = round.input.iter().map(|v| v.as_canonical_u32()).collect();
+            let want: Vec<u32> = state.iter().map(|v| v.as_canonical_u32()).collect();
+            assert_eq!(input, want);
+            state = round.output;
+        }
+        let end: Vec<u32> = state.iter().map(|v| v.as_canonical_u32()).collect();
+        let out: Vec<u32> = rounds.output.iter().map(|v| v.as_canonical_u32()).collect();
+        assert_eq!(end, out);
     }
 
     #[test]
