@@ -297,5 +297,43 @@ class TestNtp05FrameAead(unittest.TestCase):
             pack_v05_frame(cli, vector, b"")
 
 
+    def test_fuzz_frame_parser_and_verifier_never_crash_or_mutate(self):
+        import random
+
+        rng = random.Random(20261230)
+        cli, srv = self.sessions()
+        snapshot = (
+            srv.recv_window.highest_seq,
+            srv.recv_window.bitmap,
+            srv.recv_window.initialized,
+            srv.send_seq,
+        )
+        for length in (0, 1, 4, 30, 64, 95, 96, 97, 128, 256):
+            for _ in range(8):
+                raw = bytes(rng.randrange(256) for _ in range(length))
+                with self.assertRaises(ValueError):
+                    parse_frame_header(raw)
+                with self.assertRaises(ValueError):
+                    verify_v05_frame(srv, raw, lambda *_args: True)
+        self.assertEqual(
+            snapshot,
+            (
+                srv.recv_window.highest_seq,
+                srv.recv_window.bitmap,
+                srv.recv_window.initialized,
+                srv.send_seq,
+            ),
+        )
+        vector = [(i - 32) * 1024.0 * COORD_UNIT for i in range(64)]
+        frame = pack_v05_frame(cli, vector, b"dummy-proof")
+        for _ in range(32):
+            bad = bytearray(frame)
+            pos = rng.randrange(len(bad))
+            bad[pos] ^= 1 << rng.randrange(8)
+            with self.assertRaises(ValueError):
+                verify_v05_frame(srv, bytes(bad), lambda *_args: True)
+        self.assertFalse(srv.recv_window.initialized)
+
+
 if __name__ == "__main__":
     unittest.main()

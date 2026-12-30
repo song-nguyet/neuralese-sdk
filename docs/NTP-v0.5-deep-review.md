@@ -165,6 +165,12 @@ Conformance vector (`session_id=0xC6A2`, `basis_id=0x46275B69C8950CB6`, `epoch=3
 - Release test build same host: prove ~165 ms, verify ~4.5 ms.
 - `neuralese-cli ntp05-bench` release run: ~96.6 KB proof / ~96.7 KB frame, ~210 ms prove+seal, ~5.9 ms verify+unpack; tamper/replay rejected.
 
+Additional hardening tests:
+
+- `opening_config_is_hiding_and_zk` asserts `HidingFriPcs::ZK`, `StarkConfig::is_zk() == 1`, minimum random codewords for extension-field batching, and pinned AIR width/periodic-column shape.
+- `decoders_reject_random_bytes_without_panic_or_state_change` feeds deterministic random bytes across proof/frame lengths and confirms rejection with replay state untouched.
+- Python `test_fuzz_frame_parser_and_verifier_never_crash_or_mutate` fuzzes parser/verifier inputs and single-bit frame mutations.
+
 Commands:
 
 ```bash
