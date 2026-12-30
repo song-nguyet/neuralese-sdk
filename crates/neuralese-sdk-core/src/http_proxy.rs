@@ -26,12 +26,13 @@
 //!   - `SSPJ-08`: Rejects `Transfer-Encoding`, bad/conflicting `Content-Length`, and bodies > 1 MiB (`413`).
 //!   - `SSPJ-09`: Bounded stdlib worker pool (`MAX_PROXY_WORKERS = 16`, `503` on saturation) + short read/write timeouts and 3s request deadline.
 //!   - `GAP-09`: Auth-protected `POST /v1/control/halt` (no rearm) + redacted `GET /v1/audit-log?format=jsonl` (`proto-agi-trace/1.0`, capped 500 entries, `?since=` cursor + `X-Audit-Cursor`).
+//!   - `SSPJ-10`: Optional persistent `0o600` redacted JSONL audit log (`NEURALESE_AUDIT_LOG_PATH`) with monotonic cursor/corrupt-line safety + optional fail-closed `/api/embed` upstream policy (`NEURALESE_EMBED_FAIL_CLOSED` / `NEURALESE_EMBED_ALLOW_FALLBACK`).
 //!   - `NTP-04`: Refuses unauthenticated `auth_mode=0x00` handshakes unless `NEURALESE_DEV_MODE=1`.
 //!   - `NTP-05`: Persists replay/counter state atomically (`0o600` + `fsync` + `rename`) when `NEURALESE_COUNTER_STATE_PATH` is set.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,6 +67,7 @@ const PROXY_READ_TIMEOUT: Duration = Duration::from_secs(2);
 const PROXY_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const PROXY_REQUEST_DEADLINE: Duration = Duration::from_secs(3);
 const TRACE_SCHEMA_VERSION: &str = "proto-agi-trace/1.0";
+const MAX_AUDIT_LINE_BYTES: usize = 16_384;
 
 /// Runtime security policy for the SSPJ Firewall Proxy.
 #[derive(Debug, Clone)]
@@ -78,6 +80,8 @@ pub struct ProxyConfig {
     pub allow_unauthenticated_ephemeral: bool,
     pub max_ntp04_sessions: usize,
     pub counter_state_path: Option<PathBuf>,
+    pub audit_log_path: Option<PathBuf>,
+    pub embed_fail_closed: bool,
 }
 
 impl Default for ProxyConfig {
@@ -91,13 +95,69 @@ impl Default for ProxyConfig {
             allow_unauthenticated_ephemeral: false,
             max_ntp04_sessions: MAX_NTP04_SESSIONS,
             counter_state_path: None,
+            audit_log_path: None,
+            embed_fail_closed: false,
         }
     }
 }
 
+fn validate_audit_log_path_str(raw: &str) -> Result<PathBuf, String> {
+    if raw.contains('\0') {
+        return Err("NEURALESE_AUDIT_LOG_PATH must not contain NUL bytes".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("NEURALESE_AUDIT_LOG_PATH must not be empty or whitespace-only".to_string());
+    }
+    if trimmed.ends_with('/') {
+        return Err("NEURALESE_AUDIT_LOG_PATH must be a file path, not a directory".to_string());
+    }
+    let path = PathBuf::from(trimmed);
+    if path.file_name().is_none() {
+        return Err("NEURALESE_AUDIT_LOG_PATH must include a file name".to_string());
+    }
+    if path.is_dir() {
+        return Err("NEURALESE_AUDIT_LOG_PATH points to an existing directory".to_string());
+    }
+    Ok(path)
+}
+
+fn validate_audit_log_path(path: &Path) -> Result<PathBuf, String> {
+    let raw = path
+        .to_str()
+        .ok_or_else(|| "NEURALESE_AUDIT_LOG_PATH must be valid UTF-8".to_string())?;
+    validate_audit_log_path_str(raw)
+}
+
+fn parse_audit_log_path_env() -> Result<Option<PathBuf>, String> {
+    let Some(raw_os) = std::env::var_os("NEURALESE_AUDIT_LOG_PATH") else {
+        return Ok(None);
+    };
+    let raw = raw_os
+        .to_str()
+        .ok_or_else(|| "NEURALESE_AUDIT_LOG_PATH must be valid UTF-8".to_string())?;
+    validate_audit_log_path_str(raw).map(Some)
+}
+
+fn parse_embed_fail_closed(fail_closed: Option<&str>, allow_fallback: Option<&str>) -> bool {
+    let strict_flag = fail_closed
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false);
+    let disallow_fallback = allow_fallback
+        .map(|v| {
+            let t = v.trim();
+            t == "0" || t.eq_ignore_ascii_case("false")
+        })
+        .unwrap_or(false);
+    strict_flag || disallow_fallback
+}
+
 impl ProxyConfig {
-    /// Reads security policy from process environment, failing closed on unset values.
-    pub fn from_env() -> Self {
+    /// Reads security policy from process environment, failing closed on invalid audit log path.
+    pub fn try_from_env() -> Result<Self, String> {
         let dev_mode = is_dev_mode_env();
         let dev_ref_keys = matches!(std::env::var("NEURALESE_DEV_REF_KEYS").as_deref(), Ok("1"));
         let allowed_origins = std::env::var("NEURALESE_ALLOWED_ORIGINS")
@@ -124,7 +184,12 @@ impl ProxyConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        Self {
+        let audit_log_path = parse_audit_log_path_env()?;
+        let embed_fail_closed = parse_embed_fail_closed(
+            std::env::var("NEURALESE_EMBED_FAIL_CLOSED").ok().as_deref(),
+            std::env::var("NEURALESE_EMBED_ALLOW_FALLBACK").ok().as_deref(),
+        );
+        Ok(Self {
             allowed_origins,
             proxy_token,
             dev_mode,
@@ -133,7 +198,57 @@ impl ProxyConfig {
             allow_unauthenticated_ephemeral: dev_mode,
             max_ntp04_sessions: MAX_NTP04_SESSIONS,
             counter_state_path,
-        }
+            audit_log_path,
+            embed_fail_closed,
+        })
+    }
+
+    /// Reads security policy from process environment, failing closed on unset values.
+    pub fn from_env() -> Self {
+        Self::try_from_env().unwrap_or_else(|_| {
+            let dev_mode = is_dev_mode_env();
+            let dev_ref_keys = matches!(std::env::var("NEURALESE_DEV_REF_KEYS").as_deref(), Ok("1"));
+            let allowed_origins = std::env::var("NEURALESE_ALLOWED_ORIGINS")
+                .ok()
+                .map(|raw| {
+                    raw.split(',')
+                        .map(str::trim)
+                        .filter(|o| !o.is_empty() && *o != "*" && !o.eq_ignore_ascii_case("null"))
+                        .filter(|o| !o.contains(['\r', '\n']))
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let proxy_token = std::env::var("NEURALESE_PROXY_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let psk_hex = std::env::var("NEURALESE_PSK_HEX")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let counter_state_path = std::env::var("NEURALESE_COUNTER_STATE_PATH")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            let embed_fail_closed = parse_embed_fail_closed(
+                std::env::var("NEURALESE_EMBED_FAIL_CLOSED").ok().as_deref(),
+                std::env::var("NEURALESE_EMBED_ALLOW_FALLBACK").ok().as_deref(),
+            );
+            Self {
+                allowed_origins,
+                proxy_token,
+                dev_mode,
+                dev_ref_keys,
+                psk_hex,
+                allow_unauthenticated_ephemeral: dev_mode,
+                max_ntp04_sessions: MAX_NTP04_SESSIONS,
+                counter_state_path,
+                audit_log_path: None,
+                embed_fail_closed,
+            }
+        })
     }
 }
 
@@ -254,6 +369,11 @@ struct FirewallAuditState {
     ollama_requests_intercepted: u64,
     wire_bytes_saved: u64,
     events: VecDeque<AuditEvent>,
+    audit_corrupt_lines_skipped: u64,
+    audit_chain_sha256: [u8; 32],
+    audit_write_failed: bool,
+    audit_needs_leading_newline: bool,
+    audit_file: Option<fs::File>,
 }
 
 /// Isolated mutable runtime state for a proxy instance (sessions, replay windows, audit log, halt flag).
@@ -264,12 +384,342 @@ pub struct ProxyState {
     replay: Mutex<ReplayState>,
     audit: Mutex<FirewallAuditState>,
     counter_state_path: Option<PathBuf>,
+    audit_log_path: Option<PathBuf>,
 }
 
 impl Default for ProxyState {
     fn default() -> Self {
         Self::new(None)
     }
+}
+
+fn ensure_private_parent_dir(path: &Path) -> Result<PathBuf, String> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if !parent.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+            let mut missing = Vec::new();
+            let mut cur = Some(parent);
+            while let Some(d) = cur {
+                if d.as_os_str().is_empty() || d.exists() {
+                    break;
+                }
+                missing.push(d.to_path_buf());
+                cur = d.parent();
+            }
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder.create(parent).map_err(|e| e.to_string())?;
+            for dir in missing {
+                let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+    }
+    if !parent.is_dir() {
+        return Err("NEURALESE_AUDIT_LOG_PATH parent is not a directory".to_string());
+    }
+    Ok(parent.to_path_buf())
+}
+
+fn open_audit_log_append(path: &Path) -> Result<fs::File, String> {
+    ensure_private_parent_dir(path)?;
+    if path.is_dir() {
+        return Err("NEURALESE_AUDIT_LOG_PATH points to a directory".to_string());
+    }
+    let mut opts = fs::OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.metadata().map_err(|e| e.to_string())?.permissions().mode() & 0o777;
+        if mode != 0o600 {
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(file)
+}
+
+fn advance_audit_chain_sha256(prev: [u8; 32], line: &str) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(32 + 1 + line.len());
+    buf.extend_from_slice(&prev);
+    buf.push(b'\n');
+    buf.extend_from_slice(line.as_bytes());
+    sha256(&buf)
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<Result<String, &'static str>>, String> {
+    let mut buf = Vec::new();
+    let mut oversized = false;
+    loop {
+        let avail = reader.fill_buf().map_err(|e| e.to_string())?;
+        if avail.is_empty() {
+            if buf.is_empty() && !oversized {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            if !oversized && buf.len() + pos <= max_bytes {
+                buf.extend_from_slice(&avail[..pos]);
+            } else {
+                oversized = true;
+            }
+            reader.consume(pos + 1);
+            break;
+        }
+        let n = avail.len();
+        if !oversized && buf.len() + n <= max_bytes {
+            buf.extend_from_slice(avail);
+        } else {
+            oversized = true;
+        }
+        reader.consume(n);
+    }
+    if oversized {
+        return Ok(Some(Err("audit log line exceeds maximum length")));
+    }
+    if buf.last() == Some(&b'\r') {
+        buf.pop();
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => Ok(Some(Ok(s))),
+        Err(_) => Ok(Some(Err("audit log line is not valid UTF-8"))),
+    }
+}
+
+fn parse_persisted_trace_event(line: &str, redact_cfg: &ProxyConfig) -> Result<AuditEvent, String> {
+    if line.len() > MAX_AUDIT_LINE_BYTES {
+        return Err("audit log line exceeds maximum length".to_string());
+    }
+    if line.contains('\0') {
+        return Err("audit log line contains NUL byte".to_string());
+    }
+    let obj = parse_json_object(line)?;
+    if obj.len() != 18 {
+        return Err("unexpected key count in proto-agi-trace/1.0 object".to_string());
+    }
+    fn req_str<'a>(map: &'a HashMap<String, JsonValue>, key: &str) -> Result<&'a str, String> {
+        match map.get(key) {
+            Some(JsonValue::String(s)) => Ok(s.as_str()),
+            _ => Err(format!("missing or invalid string field '{key}'")),
+        }
+    }
+    let req_bool = |map: &HashMap<String, JsonValue>, key: &str| -> Result<bool, String> {
+        match map.get(key) {
+            Some(JsonValue::Bool(b)) => Ok(*b),
+            _ => Err(format!("missing or invalid bool field '{key}'")),
+        }
+    };
+    let req_u64 = |map: &HashMap<String, JsonValue>, key: &str| -> Result<u64, String> {
+        match map.get(key) {
+            Some(JsonValue::Number(raw)) => parse_strict_u64_lexeme(raw, key),
+            _ => Err(format!("missing or invalid integer field '{key}'")),
+        }
+    };
+    let req_u128 = |map: &HashMap<String, JsonValue>, key: &str| -> Result<u128, String> {
+        match map.get(key) {
+            Some(JsonValue::Number(raw))
+                if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) =>
+            {
+                raw.parse::<u128>()
+                    .map_err(|_| format!("integer overflow for field '{key}'"))
+            }
+            _ => Err(format!("missing or invalid integer field '{key}'")),
+        }
+    };
+    let req_nonneg_f64 = |map: &HashMap<String, JsonValue>, key: &str| -> Result<f64, String> {
+        match map.get(key) {
+            Some(JsonValue::Number(raw)) => {
+                let v = raw
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid number field '{key}'"))?;
+                if !v.is_finite() || v < 0.0 {
+                    return Err(format!("field '{key}' must be finite and non-negative"));
+                }
+                Ok(v)
+            }
+            _ => Err(format!("missing or invalid number field '{key}'")),
+        }
+    };
+
+    if req_str(&obj, "schema_version")? != TRACE_SCHEMA_VERSION {
+        return Err("unsupported schema_version".to_string());
+    }
+    if req_str(&obj, "approval_status")? != "not_required" {
+        return Err("invalid approval_status".to_string());
+    }
+    if !matches!(obj.get("model_id"), Some(JsonValue::Null)) {
+        return Err("invalid model_id".to_string());
+    }
+    if req_bool(&obj, "sensitive")? {
+        return Err("persisted audit event must be redacted (sensitive=false)".to_string());
+    }
+    let _ = req_nonneg_f64(&obj, "budget_remaining_usd")?;
+    let _ = req_nonneg_f64(&obj, "cost_usd")?;
+    let _ = req_u64(&obj, "tokens_in")?;
+    let _ = req_u64(&obj, "tokens_out")?;
+    let latency_ms = (req_nonneg_f64(&obj, "latency_ms")? * 1000.0).round() / 1000.0;
+    let component = match req_str(&obj, "component")? {
+        "sspj_proxy" => "sspj_proxy",
+        "kill_switch" => "kill_switch",
+        _ => return Err("invalid component".to_string()),
+    };
+    let tier = match obj.get("tier") {
+        Some(JsonValue::Null) => None,
+        Some(JsonValue::String(s)) if s == "local" => Some("local"),
+        _ => return Err("invalid tier".to_string()),
+    };
+    let firewall_decision = match req_str(&obj, "firewall_decision")? {
+        "allow" => "allow",
+        "sanitize" => "sanitize",
+        "block" => "block",
+        "not_applicable" => "not_applicable",
+        _ => return Err("invalid firewall_decision".to_string()),
+    };
+    let status = match req_str(&obj, "status")? {
+        "ok" => "ok",
+        "blocked" => "blocked",
+        "error" => "error",
+        _ => return Err("invalid status".to_string()),
+    };
+    let kill_switch_active = req_bool(&obj, "kill_switch_active")?;
+    let route_reason = redact_and_truncate(req_str(&obj, "route_reason")?, redact_cfg, 64);
+    let trace_id = req_str(&obj, "trace_id")?;
+    if !trace_id.starts_with("tr_")
+        || trace_id.len() != 35
+        || !trace_id.as_bytes()[3..].iter().all(u8::is_ascii_hexdigit)
+    {
+        return Err("invalid trace_id".to_string());
+    }
+    let ts_iso = req_str(&obj, "ts")?;
+    if ts_iso.len() < 20 || !ts_iso.contains('T') || !(ts_iso.ends_with("+00:00") || ts_iso.ends_with('Z')) {
+        return Err("invalid ts".to_string());
+    }
+
+    let Some(JsonValue::Object(meta)) = obj.get("metadata") else {
+        return Err("missing or invalid metadata object".to_string());
+    };
+    if meta.len() != 7 {
+        return Err("unexpected key count in metadata object".to_string());
+    }
+    let seq = req_u64(meta, "seq")?;
+    if seq == 0 {
+        return Err("metadata.seq must be >= 1".to_string());
+    }
+    let ts_unix_ms = req_u128(meta, "ts_unix_ms")?;
+    let http_status_u64 = req_u64(meta, "http_status")?;
+    let http_status = u16::try_from(http_status_u64)
+        .ok()
+        .filter(|&c| (100..=599).contains(&c))
+        .ok_or_else(|| "invalid metadata.http_status".to_string())?;
+    let wire_bytes = usize::try_from(req_u64(meta, "wire_bytes")?)
+        .map_err(|_| "integer overflow for metadata.wire_bytes".to_string())?;
+    let endpoint = redact_and_truncate(req_str(meta, "endpoint")?, redact_cfg, 128);
+    let verdict = redact_and_truncate(req_str(meta, "verdict")?, redact_cfg, 64);
+    let detail = redact_and_truncate(req_str(meta, "detail")?, redact_cfg, MAX_AUDIT_DETAIL_BYTES);
+
+    Ok(AuditEvent {
+        seq,
+        ts_unix_ms,
+        ts_iso: ts_iso.to_string(),
+        component,
+        tier,
+        latency_ms,
+        firewall_decision,
+        kill_switch_active,
+        route_reason,
+        status,
+        http_status,
+        endpoint,
+        verdict,
+        wire_bytes,
+        detail,
+    })
+}
+
+fn load_audit_state_from_path(path: &Path, redact_cfg: &ProxyConfig) -> Result<FirewallAuditState, String> {
+    let validated = validate_audit_log_path(path)?;
+    ensure_private_parent_dir(&validated)?;
+    let mut state = FirewallAuditState::default();
+    if !validated.exists() {
+        return Ok(state);
+    }
+    let mut file = fs::File::open(&validated).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = file.metadata() {
+            if (meta.permissions().mode() & 0o777) != 0o600 {
+                let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    let file_len = file.metadata().map_err(|e| e.to_string())?.len();
+    if file_len > 0 {
+        if file.seek(SeekFrom::End(-1)).is_ok() {
+            let mut last = [0u8; 1];
+            if file.read_exact(&mut last).is_ok() && last[0] != b'\n' {
+                state.audit_needs_leading_newline = true;
+            }
+        }
+        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    }
+
+    let mut reader = BufReader::new(file);
+    let mut valid_count = 0u64;
+    let mut max_seq = 0u64;
+    let mut line_no = 0u64;
+    while let Some(next_line) = read_bounded_line(&mut reader, MAX_AUDIT_LINE_BYTES)? {
+        line_no += 1;
+        let line = match next_line {
+            Ok(s) => s,
+            Err(err) => {
+                state.audit_corrupt_lines_skipped += 1;
+                eprintln!("[neuralese-sdk] warning: skipped corrupt audit log line {line_no}: {err}");
+                continue;
+            }
+        };
+        if line.is_empty() {
+            continue;
+        }
+        match parse_persisted_trace_event(&line, redact_cfg) {
+            Ok(ev) => {
+                valid_count = valid_count.saturating_add(1);
+                if ev.seq > max_seq {
+                    max_seq = ev.seq;
+                }
+                state.audit_chain_sha256 = advance_audit_chain_sha256(state.audit_chain_sha256, &line);
+                state.events.push_back(ev);
+                while state.events.len() > MAX_AUDIT_EVENTS {
+                    state.events.pop_front();
+                }
+            }
+            Err(err) => {
+                state.audit_corrupt_lines_skipped += 1;
+                eprintln!("[neuralese-sdk] warning: skipped corrupt audit log line {line_no}: {err}");
+            }
+        }
+    }
+    state.total_requests = max_seq.max(valid_count);
+    Ok(state)
 }
 
 impl ProxyState {
@@ -281,22 +731,49 @@ impl ProxyState {
             replay: Mutex::new(ReplayState::default()),
             audit: Mutex::new(FirewallAuditState::default()),
             counter_state_path,
+            audit_log_path: None,
         }
     }
 
     /// Loads persisted replay counters if `counter_state_path` exists; fails closed on corrupt state.
     pub fn load_or_new(counter_state_path: Option<PathBuf>) -> Result<Self, String> {
+        Self::load_or_new_with_audit(counter_state_path, None)
+    }
+
+    /// Loads persisted replay counters and optional redacted JSONL audit log (`proto-agi-trace/1.0`).
+    pub fn load_or_new_with_audit(
+        counter_state_path: Option<PathBuf>,
+        audit_log_path: Option<PathBuf>,
+    ) -> Result<Self, String> {
+        let default_cfg = ProxyConfig::default();
+        Self::load_or_new_with_redact(counter_state_path, audit_log_path, &default_cfg)
+    }
+
+    fn load_or_new_with_redact(
+        counter_state_path: Option<PathBuf>,
+        audit_log_path: Option<PathBuf>,
+        redact_cfg: &ProxyConfig,
+    ) -> Result<Self, String> {
+        let validated_audit_path = match audit_log_path {
+            Some(p) => Some(validate_audit_log_path(&p)?),
+            None => None,
+        };
         let replay = match counter_state_path.as_deref() {
             Some(path) if path.exists() => ReplayState::load(path)?,
             _ => ReplayState::default(),
+        };
+        let audit = match validated_audit_path.as_deref() {
+            Some(path) => load_audit_state_from_path(path, redact_cfg)?,
+            None => FirewallAuditState::default(),
         };
         Ok(Self {
             halted: AtomicBool::new(false),
             halt_info: Mutex::new(None),
             ntp04_sessions: Mutex::new(HashMap::new()),
             replay: Mutex::new(replay),
-            audit: Mutex::new(FirewallAuditState::default()),
+            audit: Mutex::new(audit),
             counter_state_path,
+            audit_log_path: validated_audit_path,
         })
     }
 
@@ -389,7 +866,8 @@ impl ProxyState {
         let (path_only, _) = split_path_query(endpoint);
         let safe_endpoint = redact_and_truncate(path_only, config, 128);
         let safe_detail = redact_and_truncate(&detail, config, MAX_AUDIT_DETAIL_BYTES);
-        let safe_reason = redact_and_truncate(&verdict.to_ascii_lowercase(), config, 64);
+        let safe_verdict = redact_and_truncate(verdict, config, 64);
+        let safe_reason = redact_and_truncate(&safe_verdict.to_ascii_lowercase(), config, 64);
         let safe_latency = if latency_ms.is_finite() && latency_ms >= 0.0 {
             (latency_ms * 1000.0).round() / 1000.0
         } else {
@@ -399,13 +877,14 @@ impl ProxyState {
             "pack" | "verify_ok" => ("sspj_proxy", Some("local"), "allow", "ok", self.is_halted()),
             "sspj" | "ollama" => ("sspj_proxy", Some("local"), "sanitize", "ok", self.is_halted()),
             "verify_err" => ("sspj_proxy", None, "block", "blocked", self.is_halted()),
+            "upstream_err" => ("sspj_proxy", None, "block", "error", self.is_halted()),
             "halt" => ("kill_switch", None, "block", "ok", true),
             "halted_reject" => ("sspj_proxy", None, "block", "blocked", true),
             _ => ("sspj_proxy", Some("local"), "not_applicable", "ok", self.is_halted()),
         };
 
         if let Ok(mut st) = self.audit.lock() {
-            st.total_requests += 1;
+            st.total_requests = st.total_requests.saturating_add(1);
             st.wire_bytes_saved += saved_bytes;
             match kind {
                 "pack" => st.ntp2_packed += 1,
@@ -420,7 +899,7 @@ impl ProxyState {
             }
             let seq = st.total_requests;
             let ts_unix_ms = now_unix_ms();
-            st.events.push_back(AuditEvent {
+            let event = AuditEvent {
                 seq,
                 ts_unix_ms,
                 ts_iso: format_iso8601_utc(ts_unix_ms),
@@ -433,10 +912,47 @@ impl ProxyState {
                 status,
                 http_status,
                 endpoint: safe_endpoint,
-                verdict: verdict.to_string(),
+                verdict: safe_verdict,
                 wire_bytes,
                 detail: safe_detail,
-            });
+            };
+            let jsonl_line = format_trace_jsonl_line(&event);
+            if let Some(path) = self.audit_log_path.as_deref() {
+                let write_res = (|| -> Result<(), String> {
+                    if st.audit_file.is_none() {
+                        st.audit_file = Some(open_audit_log_append(path)?);
+                    }
+                    let mut payload = String::with_capacity(jsonl_line.len() + 2);
+                    if st.audit_needs_leading_newline {
+                        payload.push('\n');
+                    }
+                    payload.push_str(&jsonl_line);
+                    payload.push('\n');
+                    let file = st.audit_file.as_mut().unwrap();
+                    file.write_all(payload.as_bytes())
+                        .and_then(|()| file.flush())
+                        .map_err(|e| e.to_string())
+                })();
+                match write_res {
+                    Ok(()) => {
+                        st.audit_needs_leading_newline = false;
+                        st.audit_write_failed = false;
+                        st.audit_chain_sha256 =
+                            advance_audit_chain_sha256(st.audit_chain_sha256, &jsonl_line);
+                    }
+                    Err(err) => {
+                        st.audit_file = None;
+                        st.audit_write_failed = true;
+                        eprintln!(
+                            "[neuralese-sdk] warning: failed to append audit log event seq={seq}: {err}"
+                        );
+                    }
+                }
+            } else {
+                st.audit_chain_sha256 =
+                    advance_audit_chain_sha256(st.audit_chain_sha256, &jsonl_line);
+            }
+            st.events.push_back(event);
             while st.events.len() > MAX_AUDIT_EVENTS {
                 st.events.pop_front();
             }
@@ -446,9 +962,14 @@ impl ProxyState {
 
 fn global_proxy_state() -> &'static ProxyState {
     static STATE: OnceLock<ProxyState> = OnceLock::new();
-    STATE.get_or_init(|| {
-        let path = ProxyConfig::from_env().counter_state_path;
-        ProxyState::load_or_new(path.clone()).unwrap_or_else(|_| ProxyState::new(path))
+    STATE.get_or_init(|| match ProxyConfig::try_from_env() {
+        Ok(cfg) => ProxyState::load_or_new_with_redact(
+            cfg.counter_state_path.clone(),
+            cfg.audit_log_path.clone(),
+            &cfg,
+        )
+        .unwrap_or_else(|_| ProxyState::new(cfg.counter_state_path)),
+        Err(_) => ProxyState::new(None),
     })
 }
 
@@ -1842,8 +2363,11 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     .iter()
                     .map(|e| format_legacy_audit_event_json(e))
                     .collect();
+                let audit_persisted = state.audit_log_path.is_some() && !st.audit_write_failed;
+                let chain_hex = hex_encode(&st.audit_chain_sha256);
                 let json = format!(
-                    "{{\"firewall\":\"SSPJ-Proxy-v1\",\"halted\":{halted},\"cursor\":{cursor},\"total_requests\":{},\"ntp2_packed\":{},\"ntp2_verified\":{},\"ntp2_rejected\":{},\"sspj_vectors_sanitized\":{},\"ollama_requests_intercepted\":{},\"wire_bytes_saved\":{},\"recent_events\":[{}]}}",
+                    "{{\"firewall\":\"SSPJ-Proxy-v1\",\"halted\":{halted},\"cursor\":{cursor},\"audit_persisted\":{audit_persisted},\"audit_corrupt_lines_skipped\":{},\"audit_chain_sha256\":\"{chain_hex}\",\"total_requests\":{},\"ntp2_packed\":{},\"ntp2_verified\":{},\"ntp2_rejected\":{},\"sspj_vectors_sanitized\":{},\"ollama_requests_intercepted\":{},\"wire_bytes_saved\":{},\"recent_events\":[{}]}}",
+                    st.audit_corrupt_lines_skipped,
                     st.total_requests,
                     st.ntp2_packed,
                     st.ntp2_verified,
@@ -3448,75 +3972,217 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         // Attempt upstream local Ollama (`127.0.0.1:11434`) without forwarding caller Authorization headers.
         let mut upstream_source = "local-deterministic-manifold";
         let mut raw_vec: Vec<f64> = Vec::new();
-        if let Ok(mut upstream) = TcpStream::connect("127.0.0.1:11434") {
-            let _ = upstream.set_read_timeout(Some(Duration::from_secs(5)));
-            let _ = upstream.set_write_timeout(Some(Duration::from_secs(5)));
-            let fwd = format!(
-                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            let _ = upstream.write_all(fwd.as_bytes());
-            let _ = upstream.flush();
-            let mut resp_buf = Vec::new();
-            if upstream.read_to_end(&mut resp_buf).is_ok() && !resp_buf.is_empty() {
-                let Ok(text_resp) = std::str::from_utf8(&resp_buf) else {
-                    return http_json_response_ext(
-                        "502 Bad Gateway",
-                        "Ollama-Bad-Response",
-                        "{\"error\":\"invalid UTF-8 in upstream embedding response\"}",
-                        allowed_origin,
-                        "",
-                    );
-                };
-                if let Some((_, json_body)) = text_resp.split_once("\r\n\r\n") {
-                    let Ok(up_obj) = parse_json_object(json_body) else {
-                        return http_json_response_ext(
-                            "502 Bad Gateway",
-                            "Ollama-Bad-Response",
-                            "{\"error\":\"invalid JSON in upstream embedding response\"}",
-                            allowed_origin,
-                            "",
-                        );
-                    };
-                    let parsed_opt = if let Some(val) = up_obj.get("embedding") {
-                        match val {
-                            JsonValue::Array(items) => parse_finite_f64_array(items, "embedding").map(Some),
-                            _ => Err("upstream 'embedding' must be an array of finite numbers".to_string()),
+        let mut upstream_err: Option<String> = None;
+        match TcpStream::connect("127.0.0.1:11434") {
+            Ok(mut upstream) => {
+                let _ = upstream.set_read_timeout(Some(Duration::from_secs(5)));
+                let _ = upstream.set_write_timeout(Some(Duration::from_secs(5)));
+                let fwd = format!(
+                    "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:11434\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                if let Err(e) = upstream.write_all(fwd.as_bytes()).and_then(|()| upstream.flush()) {
+                    upstream_err = Some(format!("write_error:{e}"));
+                } else {
+                    let mut resp_buf = Vec::new();
+                    match upstream.read_to_end(&mut resp_buf) {
+                        Ok(_) if !resp_buf.is_empty() => {
+                            let Ok(text_resp) = std::str::from_utf8(&resp_buf) else {
+                                if config.embed_fail_closed {
+                                    state.record_audit(
+                                        config,
+                                        path,
+                                        "EMBED_UPSTREAM_UNAVAILABLE",
+                                        0,
+                                        0,
+                                        503,
+                                        elapsed_ms(started_at),
+                                        format!("model={} err=invalid_utf8", model),
+                                        "upstream_err",
+                                    );
+                                    return http_json_response_ext(
+                                        "503 Service Unavailable",
+                                        "Embed-Upstream-Unavailable",
+                                        "{\"error\":\"embed_upstream_unavailable\",\"fallback_disabled\":true}",
+                                        allowed_origin,
+                                        "",
+                                    );
+                                }
+                                state.record_audit(
+                                    config,
+                                    path,
+                                    "EMBED_UPSTREAM_BAD_RESPONSE",
+                                    0,
+                                    0,
+                                    502,
+                                    elapsed_ms(started_at),
+                                    format!("model={} err=invalid_utf8", model),
+                                    "upstream_err",
+                                );
+                                return http_json_response_ext(
+                                    "502 Bad Gateway",
+                                    "Ollama-Bad-Response",
+                                    "{\"error\":\"invalid UTF-8 in upstream embedding response\"}",
+                                    allowed_origin,
+                                    "",
+                                );
+                            };
+                            if let Some((head, json_body)) = text_resp.split_once("\r\n\r\n") {
+                                let status_line = head.split("\r\n").next().unwrap_or("");
+                                let is_2xx = status_line.starts_with("HTTP/1.1 2")
+                                    || status_line.starts_with("HTTP/1.0 2");
+                                if !is_2xx {
+                                    upstream_err = Some("upstream_non_2xx".to_string());
+                                } else {
+                                    let Ok(up_obj) = parse_json_object(json_body) else {
+                                        if config.embed_fail_closed {
+                                            state.record_audit(
+                                                config,
+                                                path,
+                                                "EMBED_UPSTREAM_UNAVAILABLE",
+                                                0,
+                                                0,
+                                                503,
+                                                elapsed_ms(started_at),
+                                                format!("model={} err=invalid_json", model),
+                                                "upstream_err",
+                                            );
+                                            return http_json_response_ext(
+                                                "503 Service Unavailable",
+                                                "Embed-Upstream-Unavailable",
+                                                "{\"error\":\"embed_upstream_unavailable\",\"fallback_disabled\":true}",
+                                                allowed_origin,
+                                                "",
+                                            );
+                                        }
+                                        state.record_audit(
+                                            config,
+                                            path,
+                                            "EMBED_UPSTREAM_BAD_RESPONSE",
+                                            0,
+                                            0,
+                                            502,
+                                            elapsed_ms(started_at),
+                                            format!("model={} err=invalid_json", model),
+                                            "upstream_err",
+                                        );
+                                        return http_json_response_ext(
+                                            "502 Bad Gateway",
+                                            "Ollama-Bad-Response",
+                                            "{\"error\":\"invalid JSON in upstream embedding response\"}",
+                                            allowed_origin,
+                                            "",
+                                        );
+                                    };
+                                    let parsed_opt = if let Some(val) = up_obj.get("embedding") {
+                                        match val {
+                                            JsonValue::Array(items) => parse_finite_f64_array(items, "embedding").map(Some),
+                                            _ => Err("upstream 'embedding' must be an array of finite numbers".to_string()),
+                                        }
+                                    } else if let Some(val) = up_obj.get("embeddings") {
+                                        match val {
+                                            JsonValue::Array(rows) => match rows.first() {
+                                                Some(JsonValue::Array(items)) => parse_finite_f64_array(items, "embeddings").map(Some),
+                                                Some(_) => Err("upstream 'embeddings[0]' must be an array of finite numbers".to_string()),
+                                                None => Ok(None),
+                                            },
+                                            _ => Err("upstream 'embeddings' must be a nested array of finite numbers".to_string()),
+                                        }
+                                    } else {
+                                        Ok(None)
+                                    };
+                                    match parsed_opt {
+                                        Ok(Some(parsed)) if parsed.len() >= 16 => {
+                                            raw_vec = parsed;
+                                            upstream_source = "ollama-127.0.0.1:11434";
+                                        }
+                                        Ok(_) => {
+                                            upstream_err = Some("missing_or_short_embedding".to_string());
+                                        }
+                                        Err(e) => {
+                                            if config.embed_fail_closed {
+                                                state.record_audit(
+                                                    config,
+                                                    path,
+                                                    "EMBED_UPSTREAM_UNAVAILABLE",
+                                                    0,
+                                                    0,
+                                                    503,
+                                                    elapsed_ms(started_at),
+                                                    format!("model={} err=bad_embedding_schema", model),
+                                                    "upstream_err",
+                                                );
+                                                return http_json_response_ext(
+                                                    "503 Service Unavailable",
+                                                    "Embed-Upstream-Unavailable",
+                                                    "{\"error\":\"embed_upstream_unavailable\",\"fallback_disabled\":true}",
+                                                    allowed_origin,
+                                                    "",
+                                                );
+                                            }
+                                            state.record_audit(
+                                                config,
+                                                path,
+                                                "EMBED_UPSTREAM_BAD_RESPONSE",
+                                                0,
+                                                0,
+                                                502,
+                                                elapsed_ms(started_at),
+                                                format!("model={} err=bad_embedding_schema", model),
+                                                "upstream_err",
+                                            );
+                                            return http_json_response_ext(
+                                                "502 Bad Gateway",
+                                                "Ollama-Bad-Response",
+                                                &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                                                allowed_origin,
+                                                "",
+                                            );
+                                        }
+                                    }
+                                }
+                            } else {
+                                upstream_err = Some("malformed_http_response".to_string());
+                            }
                         }
-                    } else if let Some(val) = up_obj.get("embeddings") {
-                        match val {
-                            JsonValue::Array(rows) => match rows.first() {
-                                Some(JsonValue::Array(items)) => parse_finite_f64_array(items, "embeddings").map(Some),
-                                Some(_) => Err("upstream 'embeddings[0]' must be an array of finite numbers".to_string()),
-                                None => Ok(None),
-                            },
-                            _ => Err("upstream 'embeddings' must be a nested array of finite numbers".to_string()),
+                        Ok(_) => {
+                            upstream_err = Some("empty_response".to_string());
                         }
-                    } else {
-                        Ok(None)
-                    };
-                    match parsed_opt {
-                        Ok(Some(parsed)) if parsed.len() >= 16 => {
-                            raw_vec = parsed;
-                            upstream_source = "ollama-127.0.0.1:11434";
-                        }
-                        Ok(_) => {}
                         Err(e) => {
-                            return http_json_response_ext(
-                                "502 Bad Gateway",
-                                "Ollama-Bad-Response",
-                                &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
-                                allowed_origin,
-                                "",
-                            );
+                            upstream_err = Some(format!("read_error:{e}"));
                         }
                     }
                 }
             }
+            Err(_) => {
+                upstream_err = Some("connect_failed".to_string());
+            }
         }
         if raw_vec.is_empty() {
+            if config.embed_fail_closed {
+                let reason = upstream_err.unwrap_or_else(|| "upstream_unavailable".to_string());
+                state.record_audit(
+                    config,
+                    path,
+                    "EMBED_UPSTREAM_UNAVAILABLE",
+                    0,
+                    0,
+                    503,
+                    elapsed_ms(started_at),
+                    format!("model={} err={reason}", model),
+                    "upstream_err",
+                );
+                return http_json_response_ext(
+                    "503 Service Unavailable",
+                    "Embed-Upstream-Unavailable",
+                    "{\"error\":\"embed_upstream_unavailable\",\"fallback_disabled\":true}",
+                    allowed_origin,
+                    "",
+                );
+            }
             raw_vec = deterministic_prompt_embedding_64(&prompt);
         }
+        let synthetic_fallback = upstream_source == "local-deterministic-manifold";
         let r_cut = raw_vec.len() / 2;
         let (clean, cos) = sspj_sanitize_vector(&raw_vec, r_cut, 0.02, 20261216);
         let tail_len = (raw_vec.len() - r_cut).max(1) as f64;
@@ -3561,18 +4227,23 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             ((raw_vec.len() * 4) as u64).saturating_sub(frame_len as u64),
             200,
             elapsed_ms(started_at),
-            format!("model={} src={} dim={} cos={cos_str}", model, upstream_source, clean.len()),
+            format!(
+                "model={} src={} synthetic_fallback={synthetic_fallback} dim={} cos={cos_str}",
+                model,
+                upstream_source,
+                clean.len()
+            ),
             "ollama",
         );
 
         let json = if path == "/api/embeddings" {
             format!(
-                "{{\"model\":\"{}\",\"embedding\":[{emb_str}],\"sspj_firewall\":{{\"sanitized\":true,\"upstream\":\"{upstream_source}\",\"principal_rank\":{r_cut},\"principal_cosine\":{cos_str},\"covert_energy_before\":{eb_str},\"covert_energy_after\":{ea_str},\"ntp2_frame_hex\":{frame_hex_json}}}}}",
+                "{{\"model\":\"{}\",\"embedding\":[{emb_str}],\"sspj_firewall\":{{\"sanitized\":true,\"upstream\":\"{upstream_source}\",\"synthetic_fallback\":{synthetic_fallback},\"principal_rank\":{r_cut},\"principal_cosine\":{cos_str},\"covert_energy_before\":{eb_str},\"covert_energy_after\":{ea_str},\"ntp2_frame_hex\":{frame_hex_json}}}}}",
                 json_escape(&model)
             )
         } else {
             format!(
-                "{{\"model\":\"{}\",\"embeddings\":[[{emb_str}]],\"sspj_firewall\":{{\"sanitized\":true,\"upstream\":\"{upstream_source}\",\"principal_rank\":{r_cut},\"principal_cosine\":{cos_str},\"covert_energy_before\":{eb_str},\"covert_energy_after\":{ea_str},\"ntp2_frame_hex\":{frame_hex_json}}}}}",
+                "{{\"model\":\"{}\",\"embeddings\":[[{emb_str}]],\"sspj_firewall\":{{\"sanitized\":true,\"upstream\":\"{upstream_source}\",\"synthetic_fallback\":{synthetic_fallback},\"principal_rank\":{r_cut},\"principal_cosine\":{cos_str},\"covert_energy_before\":{eb_str},\"covert_energy_after\":{ea_str},\"ntp2_frame_hex\":{frame_hex_json}}}}}",
                 json_escape(&model)
             )
         };
@@ -4218,8 +4889,12 @@ pub fn serve_firewall_proxy(bind_addr: &str) -> Result<(), String> {
     if !matches!(host, "127.0.0.1" | "localhost" | "::1") {
         return Err("refusing non-loopback proxy bind because this command has no deployment-key configuration; bind to loopback".to_string());
     }
-    let config = Arc::new(ProxyConfig::from_env());
-    let state = Arc::new(ProxyState::load_or_new(config.counter_state_path.clone())?);
+    let config = Arc::new(ProxyConfig::try_from_env()?);
+    let state = Arc::new(ProxyState::load_or_new_with_redact(
+        config.counter_state_path.clone(),
+        config.audit_log_path.clone(),
+        &config,
+    )?);
     let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
     eprintln!(
         "[neuralese-sdk v4.2.0] SSPJ Firewall Proxy v1 (hardened, workers={MAX_PROXY_WORKERS}) listening on http://{bind_addr}"
@@ -4229,6 +4904,12 @@ pub fn serve_firewall_proxy(bind_addr: &str) -> Result<(), String> {
     }
     if config.psk_hex.is_none() && !config.allow_unauthenticated_ephemeral {
         eprintln!("[neuralese-sdk] warning: NEURALESE_PSK_HEX unset; /v2/ntp04-handshake will refuse auth_mode=0x00 with 503");
+    }
+    if config.embed_fail_closed {
+        eprintln!("[neuralese-sdk] /api/embed upstream fail-closed enabled (503 when upstream unavailable)");
+    }
+    if config.audit_log_path.is_some() {
+        eprintln!("[neuralese-sdk] persistent redacted audit log enabled");
     }
     serve_listener_until(listener, config, state, MAX_PROXY_WORKERS, None)
 }
@@ -5581,6 +6262,391 @@ mod tests {
                 &st,
             );
             assert_400_valid_json(&resp, &format!("short/empty {path} {payload}"));
+        }
+    }
+
+    fn assert_strict_trace_jsonl_line(line: &str) -> HashMap<String, JsonValue> {
+        let obj = parse_json_object(line).unwrap_or_else(|e| panic!("invalid JSONL ({e}): {line}"));
+        assert_eq!(obj.len(), 18, "unexpected top-level key count in {line}");
+        for forbidden in ["audit_persisted", "audit_corrupt_lines_skipped", "audit_chain_sha256"] {
+            assert!(!obj.contains_key(forbidden), "unexpected summary key {forbidden} in JSONL row: {line}");
+        }
+        assert_eq!(json_opt_str(&obj, "schema_version").unwrap(), Some(TRACE_SCHEMA_VERSION));
+        let Some(JsonValue::Object(meta)) = obj.get("metadata") else {
+            panic!("missing metadata object in {line}");
+        };
+        assert_eq!(meta.len(), 7, "unexpected metadata key count in {line}");
+        obj
+    }
+
+    #[test]
+    fn test_sspj10_persistent_audit_log_roundtrip_cursor_perms_corrupt_and_redaction() {
+        for bad in ["", "   ", "\t\n", "bad\0path.jsonl", "/", "dir/"] {
+            assert!(validate_audit_log_path_str(bad).is_err(), "expected error for {bad:?}");
+        }
+
+        let base = std::env::temp_dir().join(format!("neuralese_sspj10_audit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        assert!(validate_audit_log_path(&base).is_err(), "existing directory must be rejected");
+
+        let sub = base.join("priv_audit_dir");
+        let audit_path = sub.join("audit.jsonl");
+        let secret_token = "tok-sspj10-SUPERSECRET-token-77";
+        let cfg = auth_config(secret_token);
+
+        // Missing file skips cleanly; parent dir created with 0o700 on Unix.
+        let st1 = ProxyState::load_or_new_with_redact(None, Some(audit_path.clone()), &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&sub).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "parent dir must be 0o700, got {dir_mode:o}");
+        }
+
+        let r1 = handle_http_request_with_state(
+            &format!("POST /v1/audit-sanitize?token=q_leak_111 HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n{{\"vector\":[0.5,-0.2,0.3,0.1]}}"),
+            &cfg,
+            &st1,
+        );
+        assert!(r1.starts_with("HTTP/1.1 200 OK"), "{r1}");
+        let r2 = handle_http_request_with_state(
+            &format!("GET /v1/unknown-sk-canarySSPJ10?api_key=q_leak_222 HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st1,
+        );
+        assert!(r2.starts_with("HTTP/1.1 404 Not Found"), "{r2}");
+        let r3 = handle_http_request_with_state(
+            &format!("POST /v1/control/halt HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n{{\"reason\":\"tok={secret_token} Bearer bear_secret_555 CANARY_SSPJ10\"}}"),
+            &cfg,
+            &st1,
+        );
+        assert!(r3.starts_with("HTTP/1.1 200 OK"), "{r3}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = fs::metadata(&audit_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(file_mode, 0o600, "audit log file must be 0o600, got {file_mode:o}");
+        }
+
+        let summary1 = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=json HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st1,
+        );
+        assert!(summary1.starts_with("HTTP/1.1 200 OK"), "{summary1}");
+        let old_cursor = extract_json_u64(&summary1, "cursor");
+        assert_eq!(old_cursor, 3);
+        let chain1 = extract_json_str(&summary1, "audit_chain_sha256");
+        assert_eq!(chain1.len(), 64);
+        assert!(extract_resp_body(&summary1).contains("\"audit_persisted\":true"));
+        assert!(extract_resp_body(&summary1).contains("\"audit_corrupt_lines_skipped\":0"));
+
+        let disk1 = fs::read_to_string(&audit_path).unwrap();
+        let disk1_lines: Vec<&str> = disk1.lines().collect();
+        assert_eq!(disk1_lines.len(), 3);
+        for line in &disk1_lines {
+            assert_strict_trace_jsonl_line(line);
+        }
+        for leak in [secret_token, "q_leak_111", "q_leak_222", "sk-canarySSPJ10", "bear_secret_555", "CANARY_SSPJ10"] {
+            assert!(!disk1.contains(leak), "secret leaked to disk: {leak}");
+        }
+        drop(st1);
+
+        // Inject 5 corrupt records (bad JSON, extra key, invalid UTF-8, oversized, missing trailing newline)
+        // and loosen permissions to 0o644 to verify reload restores 0o600.
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&audit_path).unwrap();
+            f.write_all(b"{corrupt-json\n").unwrap();
+            f.write_all(b"{\"schema_version\":\"proto-agi-trace/1.0\",\"extra\":1}\n").unwrap();
+            f.write_all(b"raw\xff\xfeutf8\n").unwrap();
+            let oversized = "a".repeat(MAX_AUDIT_LINE_BYTES + 32);
+            f.write_all(oversized.as_bytes()).unwrap();
+            f.write_all(b"\n").unwrap();
+            f.write_all(b"truncated-no-trailing-newline").unwrap();
+            f.flush().unwrap();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&audit_path, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+
+        // Simulated restart #1: corrupt lines skipped safely, cursor & chain preserved, 0o600 restored.
+        let st2 = ProxyState::load_or_new_with_redact(None, Some(audit_path.clone()), &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&audit_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "reload must tighten audit log mode to 0o600, got {mode:o}");
+        }
+        let s2_before = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=json&since={old_cursor} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st2,
+        );
+        assert!(s2_before.starts_with("HTTP/1.1 200 OK"), "{s2_before}");
+        assert_eq!(extract_json_u64(&s2_before, "cursor"), old_cursor);
+        assert_eq!(extract_json_u64(&s2_before, "audit_corrupt_lines_skipped"), 5);
+        assert_eq!(extract_json_str(&s2_before, "audit_chain_sha256"), chain1);
+        assert!(extract_resp_body(&s2_before).contains("\"audit_persisted\":true"));
+        assert!(extract_resp_body(&s2_before).contains("\"recent_events\":[]"));
+
+        // Post-restart events advance seq monotonically and ?since=<old_cursor> returns only new events.
+        let p1 = handle_http_request_with_state(
+            &format!("GET /v1/post-restart-1 HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st2,
+        );
+        assert!(p1.starts_with("HTTP/1.1 404 Not Found"));
+        let p2 = handle_http_request_with_state(
+            &format!("GET /v1/post-restart-2 HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st2,
+        );
+        assert!(p2.starts_with("HTTP/1.1 404 Not Found"));
+
+        let delta = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=jsonl&since={old_cursor} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st2,
+        );
+        assert!(delta.starts_with("HTTP/1.1 200 OK"), "{delta}");
+        assert_eq!(extract_header_value(&delta, "x-audit-cursor"), Some("5"));
+        let delta_lines: Vec<&str> = extract_resp_body(&delta).lines().collect();
+        assert_eq!(delta_lines.len(), 2);
+        assert!(delta_lines[0].contains("\"seq\":4,"));
+        assert!(delta_lines[1].contains("\"seq\":5,"));
+        for line in &delta_lines {
+            assert_strict_trace_jsonl_line(line);
+        }
+
+        let summary2 = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=json HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st2,
+        );
+        let chain2 = extract_json_str(&summary2, "audit_chain_sha256");
+        assert_ne!(chain2, chain1);
+        drop(st2);
+
+        // Simulated restart #2: confirms leading newline prevented corrupting seq=4 on disk.
+        let st3 = ProxyState::load_or_new_with_redact(None, Some(audit_path.clone()), &cfg).unwrap();
+        let summary3 = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=json HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st3,
+        );
+        assert_eq!(extract_json_u64(&summary3, "cursor"), 5);
+        assert_eq!(extract_json_u64(&summary3, "audit_corrupt_lines_skipped"), 5);
+        assert_eq!(extract_json_str(&summary3, "audit_chain_sha256"), chain2);
+        assert!(!extract_resp_body(&summary3).contains(secret_token));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sspj10_persistent_audit_log_ring_cap_and_monotonic_gap_cursor() {
+        let base = std::env::temp_dir().join(format!("neuralese_sspj10_cap_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let audit_path = base.join("cap.jsonl");
+        let cfg = auth_config("tok-sspj10-cap");
+
+        // Write 505 valid records with a gap so last seq is 900.
+        let mut content = String::new();
+        for i in 1..=505u64 {
+            let seq = if i == 505 { 900 } else { i };
+            let ev = AuditEvent {
+                seq,
+                ts_unix_ms: 1_798_278_000_000 + u128::from(seq),
+                ts_iso: format_iso8601_utc(1_798_278_000_000 + u128::from(seq)),
+                component: "sspj_proxy",
+                tier: Some("local"),
+                latency_ms: 0.25,
+                firewall_decision: "sanitize",
+                kill_switch_active: false,
+                route_reason: "sspj_clean".to_string(),
+                status: "ok",
+                http_status: 200,
+                endpoint: "/v1/audit-sanitize".to_string(),
+                verdict: "SSPJ_CLEAN".to_string(),
+                wire_bytes: 16,
+                detail: "ok".to_string(),
+            };
+            content.push_str(&format_trace_jsonl_line(&ev));
+            content.push('\n');
+        }
+        fs::write(&audit_path, content).unwrap();
+
+        let st = ProxyState::load_or_new_with_audit(None, Some(audit_path.clone())).unwrap();
+        let all = handle_http_request_with_state(
+            "GET /v1/audit-log?format=jsonl HTTP/1.1\r\nAuthorization: Bearer tok-sspj10-cap\r\n\r\n",
+            &cfg,
+            &st,
+        );
+        assert_eq!(extract_header_value(&all, "x-audit-cursor"), Some("900"));
+        assert_eq!(extract_resp_body(&all).lines().count(), MAX_AUDIT_EVENTS);
+
+        let _ = handle_http_request_with_state(
+            "POST /v1/audit-sanitize HTTP/1.1\r\nAuthorization: Bearer tok-sspj10-cap\r\n\r\n{\"vector\":[0.5,-0.2,0.3,0.1]}",
+            &cfg,
+            &st,
+        );
+        let since = handle_http_request_with_state(
+            "GET /v1/audit-log?format=jsonl&since=900 HTTP/1.1\r\nAuthorization: Bearer tok-sspj10-cap\r\n\r\n",
+            &cfg,
+            &st,
+        );
+        assert_eq!(extract_header_value(&since, "x-audit-cursor"), Some("901"));
+        let lines: Vec<&str> = extract_resp_body(&since).lines().collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("\"seq\":901,"));
+
+        // Duplicate seq=1 rows still advance cursor strictly above valid line count.
+        let dup_path = base.join("dup.jsonl");
+        let mut dup_content = String::new();
+        for _ in 0..5 {
+            let ev = AuditEvent {
+                seq: 1,
+                ts_unix_ms: 1_798_278_000_000,
+                ts_iso: format_iso8601_utc(1_798_278_000_000),
+                component: "sspj_proxy",
+                tier: Some("local"),
+                latency_ms: 0.1,
+                firewall_decision: "allow",
+                kill_switch_active: false,
+                route_reason: "signed_52b".to_string(),
+                status: "ok",
+                http_status: 200,
+                endpoint: "/v2/ntp2-pack".to_string(),
+                verdict: "SIGNED_52B".to_string(),
+                wire_bytes: 52,
+                detail: "ok".to_string(),
+            };
+            dup_content.push_str(&format_trace_jsonl_line(&ev));
+            dup_content.push('\n');
+        }
+        fs::write(&dup_path, dup_content).unwrap();
+        let st_dup = ProxyState::load_or_new_with_audit(None, Some(dup_path)).unwrap();
+        let _ = handle_http_request_with_state(
+            "GET /v1/missing HTTP/1.1\r\nAuthorization: Bearer tok-sspj10-cap\r\n\r\n",
+            &cfg,
+            &st_dup,
+        );
+        let dup_sum = handle_http_request_with_state(
+            "GET /v1/audit-log?format=json HTTP/1.1\r\nAuthorization: Bearer tok-sspj10-cap\r\n\r\n",
+            &cfg,
+            &st_dup,
+        );
+        assert_eq!(extract_json_u64(&dup_sum, "cursor"), 6);
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sspj10_audit_write_error_fails_safely_without_panic_or_leak() {
+        let base = std::env::temp_dir().join(format!("neuralese_sspj10_werr_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let audit_path = base.join("will_become_dir.jsonl");
+        let secret_token = "tok-sspj10-werr-SECRET-42";
+        let cfg = auth_config(secret_token);
+
+        let st = ProxyState::load_or_new_with_redact(None, Some(audit_path.clone()), &cfg).unwrap();
+        // Force runtime append failure by replacing target path with a directory.
+        fs::create_dir(&audit_path).unwrap();
+
+        let resp = handle_http_request_with_state(
+            &format!("POST /v1/audit-sanitize HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n{{\"vector\":[0.5,-0.2,0.3,0.1]}}"),
+            &cfg,
+            &st,
+        );
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+
+        let audit = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=json HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &cfg,
+            &st,
+        );
+        assert!(audit.starts_with("HTTP/1.1 200 OK"), "{audit}");
+        assert!(extract_resp_body(&audit).contains("\"audit_persisted\":false"));
+        assert!(!extract_resp_body(&audit).contains(secret_token));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn test_sspj10_embed_fail_closed_and_synthetic_fallback_flag() {
+        assert!(!parse_embed_fail_closed(None, None));
+        assert!(!parse_embed_fail_closed(Some("0"), Some("1")));
+        assert!(!parse_embed_fail_closed(Some("false"), Some("true")));
+        assert!(parse_embed_fail_closed(Some("1"), None));
+        assert!(parse_embed_fail_closed(Some("true"), None));
+        assert!(parse_embed_fail_closed(Some(" TRUE "), None));
+        assert!(parse_embed_fail_closed(None, Some("0")));
+        assert!(parse_embed_fail_closed(None, Some("false")));
+        assert!(parse_embed_fail_closed(None, Some("FALSE")));
+        assert!(parse_embed_fail_closed(Some("1"), Some("1")));
+
+        let secret_token = "tok-sspj10-embed-SECRET-99";
+        let mut strict_cfg = auth_config(secret_token);
+        strict_cfg.embed_fail_closed = true;
+        let st_strict = ProxyState::default();
+
+        for path in ["/api/embed", "/api/embeddings"] {
+            let resp = handle_http_request_with_state(
+                &format!(
+                    "POST {path} HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n{{\"model\":\"smollm2-{secret_token}\",\"input\":\"strict test\"}}"
+                ),
+                &strict_cfg,
+                &st_strict,
+            );
+            assert!(resp.starts_with("HTTP/1.1 503 Service Unavailable"), "expected 503 for {path}, got {resp}");
+            let body = extract_resp_body(&resp);
+            assert_eq!(body, "{\"error\":\"embed_upstream_unavailable\",\"fallback_disabled\":true}");
+            assert!(!body.contains("local-deterministic-manifold"));
+        }
+
+        let audit_strict = handle_http_request_with_state(
+            &format!("GET /v1/audit-log?format=jsonl HTTP/1.1\r\nAuthorization: Bearer {secret_token}\r\n\r\n"),
+            &strict_cfg,
+            &st_strict,
+        );
+        assert!(audit_strict.starts_with("HTTP/1.1 200 OK"), "{audit_strict}");
+        let audit_body = extract_resp_body(&audit_strict);
+        assert!(!audit_body.contains(secret_token), "token leaked into audit log: {audit_body}");
+        let lines: Vec<&str> = audit_body.lines().collect();
+        assert_eq!(lines.len(), 2);
+        for line in lines {
+            let obj = assert_strict_trace_jsonl_line(line);
+            assert_eq!(json_opt_str(&obj, "status").unwrap(), Some("error"));
+            assert_eq!(json_opt_str(&obj, "firewall_decision").unwrap(), Some("block"));
+            assert!(line.contains("\"http_status\":503"));
+            assert!(line.contains("\"verdict\":\"EMBED_UPSTREAM_UNAVAILABLE\""));
+        }
+
+        // Backward-compatible fallback mode marks synthetic_fallback: true clearly.
+        let mut fallback_cfg = auth_config("tok-sspj10-fallback");
+        fallback_cfg.embed_fail_closed = false;
+        let st_fallback = ProxyState::default();
+        for path in ["/api/embed", "/api/embeddings"] {
+            let resp = handle_http_request_with_state(
+                &format!(
+                    "POST {path} HTTP/1.1\r\nAuthorization: Bearer tok-sspj10-fallback\r\n\r\n{{\"model\":\"smollm2:135m\",\"input\":\"fallback test\"}}"
+                ),
+                &fallback_cfg,
+                &st_fallback,
+            );
+            assert!(resp.starts_with("HTTP/1.1 200 OK"), "expected 200 for {path}, got {resp}");
+            let body = extract_resp_body(&resp);
+            let obj = parse_json_object(body).expect("valid embed fallback JSON");
+            let Some(JsonValue::Object(fw)) = obj.get("sspj_firewall") else {
+                panic!("missing sspj_firewall in {body}");
+            };
+            assert_eq!(json_opt_str(fw, "upstream").unwrap(), Some("local-deterministic-manifold"));
+            assert!(matches!(fw.get("synthetic_fallback"), Some(JsonValue::Bool(true))));
         }
     }
 
