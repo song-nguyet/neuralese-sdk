@@ -208,7 +208,7 @@ def run_fuzz(seed: int = 20261226, cases: int = 10000) -> Dict[str, Any]:
                 category = "mutation" if pick in (1, 2, 3, 8) else "roundtrip"
                 try:
                     unp = ntp2_verify_and_unpack(frame, DEFAULT_NTP2_KEY)
-                    if len(frame) != 52 or unp.version != 2 or unp.certified_10layer_mask != 0x03FF:
+                    if len(frame) != 52 or unp.version != 2 or unp.claimed_10layer_mask != 0x03FF:
                         passed, detail = False, "unpack metadata mismatch"
                 except Exception as exc:
                     passed, detail = False, f"valid v0.1 frame failed: {type(exc).__name__}: {exc}"
