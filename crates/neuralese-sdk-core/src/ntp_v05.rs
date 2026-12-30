@@ -1063,16 +1063,25 @@ fn prove_with_config(
 }
 
 fn inflate_bounded(compressed: &[u8]) -> Result<Vec<u8>, String> {
-    let decoder = flate2::read::DeflateDecoder::new(compressed);
-    let mut limited = decoder.take((MAX_NTP05_DECODED_PROOF_BYTES + 1) as u64);
+    let mut decoder = flate2::read::DeflateDecoder::new(compressed);
     let mut decoded = Vec::new();
-    limited
-        .read_to_end(&mut decoded)
-        .map_err(|error| format!("malformed v0.5 proof encoding: {error}"))?;
-    if decoded.len() > MAX_NTP05_DECODED_PROOF_BYTES {
-        return Err(format!(
-            "decoded v0.5 proof exceeds the {MAX_NTP05_DECODED_PROOF_BYTES}-byte cap"
-        ));
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = decoder
+            .read(&mut buf)
+            .map_err(|error| format!("malformed v0.5 proof encoding: {error}"))?;
+        if n == 0 {
+            break;
+        }
+        if decoded.len() + n > MAX_NTP05_DECODED_PROOF_BYTES {
+            return Err(format!(
+                "decoded v0.5 proof exceeds the {MAX_NTP05_DECODED_PROOF_BYTES}-byte cap"
+            ));
+        }
+        decoded.extend_from_slice(&buf[..n]);
+    }
+    if decoder.total_in() as usize != compressed.len() {
+        return Err("malformed v0.5 proof encoding: trailing compressed bytes".to_string());
     }
     Ok(decoded)
 }
@@ -1088,8 +1097,12 @@ fn decode_proof_bytes(proof_bytes: &[u8]) -> Result<OpeningProof, String> {
         ));
     }
     if proof_bytes.starts_with(NTP05_PROOF_BINARY_MAGIC) {
+        use bincode::Options as _;
         let decoded = inflate_bounded(&proof_bytes[NTP05_PROOF_BINARY_MAGIC.len()..])?;
-        return bincode::deserialize(&decoded)
+        return bincode::DefaultOptions::new()
+            .with_fixint_encoding()
+            .reject_trailing_bytes()
+            .deserialize(&decoded)
             .map_err(|error| format!("malformed v0.5 proof encoding: {error}"));
     }
     let json = if proof_bytes.starts_with(NTP05_PROOF_WIRE_MAGIC) {
@@ -1693,6 +1706,27 @@ mod tests {
         assert!(verify_with_config(&cfg, commitment, &c, &bomb)
             .unwrap_err()
             .contains("decoded v0.5 proof exceeds"));
+
+        let mut trailing_compressed = proof.as_bytes().to_vec();
+        trailing_compressed.push(0);
+        assert!(verify_with_config(&cfg, commitment, &c, &trailing_compressed)
+            .unwrap_err()
+            .contains("trailing compressed bytes"));
+
+        let mut trailing_binary = raw_binary.clone();
+        trailing_binary.push(0);
+        let mut binary_encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        binary_encoder.write_all(&trailing_binary).unwrap();
+        let mut trailing_wire = NTP05_PROOF_BINARY_MAGIC.to_vec();
+        trailing_wire.extend_from_slice(&binary_encoder.finish().unwrap());
+        assert!(verify_with_config(&cfg, commitment, &c, &trailing_wire).is_err());
+
+        let mut trailing_legacy = legacy_compressed.clone();
+        trailing_legacy.push(0);
+        assert!(verify_with_config(&cfg, commitment, &c, &trailing_legacy)
+            .unwrap_err()
+            .contains("trailing compressed bytes"));
 
         let mut wrong = commitment;
         wrong[0] ^= 1;
