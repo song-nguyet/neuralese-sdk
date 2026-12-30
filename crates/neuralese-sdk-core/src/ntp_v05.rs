@@ -1988,4 +1988,62 @@ mod tests {
         verify_opening(&commitment, &context, &proof).expect("frozen vector proof verifies");
     }
 
+
+    #[test]
+    fn opening_config_is_hiding_and_zk() {
+        use p3_commit::UnivariateStarkPcs;
+        use p3_field::BasedVectorSpace;
+        use p3_uni_stark::StarkGenericConfig;
+
+        let cfg = opening_config_seeded(11);
+        assert!(
+            <OpeningPcs as UnivariateStarkPcs<OpeningChallenge, OpeningChallenger>>::ZK,
+            "HidingFriPcs must report ZK"
+        );
+        assert_eq!(cfg.is_zk(), 1, "STARK config must select the ZK path");
+        assert!(
+            GATE_NUM_RANDOM_CODEWORDS
+                >= <OpeningChallenge as BasedVectorSpace<Val>>::DIMENSION,
+            "random codewords must mask extension-field batching"
+        );
+        let air = OpeningAir::new([0u32; 8], &context(1, 2, 3, 4));
+        assert_eq!(air.width(), OPENING_TRACE_WIDTH);
+        assert_eq!(air.preprocessed_width(), 0);
+        assert_eq!(air.periodic_columns().len(), OPENING_PERIODIC_COLUMNS);
+    }
+
+    #[test]
+    fn decoders_reject_random_bytes_without_panic_or_state_change() {
+        let (mut _cli, mut srv) = frame_sessions();
+        let mut state = 0x2026_1230_CAFE_BEEF_u64;
+        let mut next_byte = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state & 0xFF) as u8
+        };
+        for len in [0usize, 1, 4, 60, 64, 95, 96, 97, 128, 256, 512] {
+            for _ in 0..12 {
+                let bytes: Vec<u8> = (0..len).map(|_| next_byte()).collect();
+                assert!(srv.verify_v05(&bytes).is_err(), "random frame len {len} accepted");
+            }
+        }
+        assert!(!srv.recv_window.initialized);
+        assert_eq!(srv.recv_window.highest_seq, 0);
+        assert_eq!(srv.recv_window.bitmap, 0);
+
+        let cfg = opening_config_seeded(3);
+        let c = context(0xC6A2, 0x4627_5B69_C895_0CB6, 0, 1);
+        let commitment = [0u32; 8];
+        for len in [0usize, 1, 4, 5, 16, 64, 256, 1024] {
+            for _ in 0..8 {
+                let bytes: Vec<u8> = (0..len).map(|_| next_byte()).collect();
+                assert!(verify_with_config(&cfg, commitment, &c, &bytes).is_err());
+            }
+        }
+        let mut fake_magic = NTP05_PROOF_BINARY_MAGIC.to_vec();
+        fake_magic.extend((0..64).map(|_| next_byte()));
+        assert!(verify_with_config(&cfg, commitment, &c, &fake_magic).is_err());
+    }
+
 }
