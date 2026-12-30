@@ -1,0 +1,205 @@
+"""Stdlib tests for the independent Python NTP v0.5 commitment and frame-header parser."""
+from __future__ import annotations
+
+import math
+import struct
+import unittest
+
+from neuralese_sdk.ntp05 import (
+    BABYBEAR_PRIME,
+    COORD_UNIT,
+    NTP05_FLAGS,
+    NTP05_FRAME_HEADER_LEN,
+    NTP05_FRAME_OVERHEAD,
+    NTP05_HEADER_LEN,
+    NTP05_MAX_PROOF_BYTES,
+    NTP05_SPONGE_BLOCKS,
+    NTP05_WIRE_VERSION,
+    Ntp05Context,
+    build_frame_prefix,
+    canonical_coordinate,
+    canonical_words,
+    commitment_hex,
+    coordinate_limbs,
+    coordinate_to_f64,
+    limb_field,
+    ntp05_absorb_blocks,
+    ntp05_commitment,
+    ntp05_commitment_words,
+    ntp05_header,
+    parse_frame_header,
+)
+
+
+class TestNtp05Canonical(unittest.TestCase):
+    def test_grid_boundaries_and_rejections(self):
+        self.assertEqual(canonical_coordinate(0.0), 0)
+        self.assertEqual(canonical_coordinate(COORD_UNIT), 1)
+        self.assertEqual(canonical_coordinate(-COORD_UNIT), 0xFFFFFFFF)
+        self.assertEqual(canonical_coordinate(4.0), 1 << 30)
+        self.assertEqual(canonical_coordinate(-4.0), (-(1 << 30)) & 0xFFFFFFFF)
+        for bad in (
+            5.0,
+            -5.0,
+            math.nan,
+            math.inf,
+            -math.inf,
+            COORD_UNIT * 0.5,
+            COORD_UNIT * 1.5,
+        ):
+            self.assertIsNone(canonical_coordinate(bad), bad)
+
+    def test_roundtrip_and_limbs(self):
+        for value in (0.0, COORD_UNIT, -COORD_UNIT, 2.0, -2.0, 4.0, -4.0):
+            word = canonical_coordinate(value)
+            self.assertIsNotNone(word)
+            self.assertEqual(coordinate_to_f64(word), value)
+        for word in (0, 1, 0x12345678, 0x80000000, 0xFFFFFFFF):
+            limbs = coordinate_limbs(word)
+            raw = bytes(limb & 0xFF for limb in limbs)
+            self.assertEqual(struct.unpack("<I", raw)[0], word)
+            for limb in limbs:
+                if limb < 0:
+                    self.assertEqual(limb_field(limb), BABYBEAR_PRIME - abs(limb))
+                else:
+                    self.assertEqual(limb_field(limb), limb)
+
+    def test_canonical_words_requires_exactly_64(self):
+        self.assertEqual(len(canonical_words([0.0] * 64)), 64)
+        with self.assertRaises(ValueError):
+            canonical_words([0.0] * 63)
+        with self.assertRaises(ValueError):
+            canonical_words([0.0] * 64 + [0.0])
+
+
+class TestNtp05Commitment(unittest.TestCase):
+    def context(self) -> Ntp05Context:
+        return Ntp05Context(0xC6A2, 0x46275B69C8950CB6, 3, 9)
+
+    def vector(self):
+        return [(i - 32) * 1024.0 * COORD_UNIT for i in range(64)]
+
+    def test_conformance_vector_matches_spec(self):
+        ctx = self.context()
+        vector = self.vector()
+        self.assertEqual(
+            ntp05_commitment_words(vector, ctx),
+            (
+                995154067,
+                1833910189,
+                174209907,
+                923314192,
+                664731423,
+                1143688679,
+                1573223995,
+                912726468,
+            ),
+        )
+        self.assertEqual(
+            commitment_hex(vector, ctx),
+            "93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736",
+        )
+        self.assertEqual(len(ntp05_commitment(vector, ctx)), 32)
+
+    def test_context_and_coordinate_binding(self):
+        ctx = self.context()
+        vector = self.vector()
+        base = ntp05_commitment_words(vector, ctx)
+        for altered in (
+            Ntp05Context(ctx.session_id ^ 1, ctx.basis_id, ctx.epoch, ctx.seq),
+            Ntp05Context(ctx.session_id, ctx.basis_id ^ 1, ctx.epoch, ctx.seq),
+            Ntp05Context(ctx.session_id, ctx.basis_id, ctx.epoch ^ 1, ctx.seq),
+            Ntp05Context(ctx.session_id, ctx.basis_id, ctx.epoch, ctx.seq ^ 1),
+        ):
+            self.assertNotEqual(base, ntp05_commitment_words(vector, altered))
+        for index in range(64):
+            altered = list(vector)
+            altered[index] += 1024.0 * COORD_UNIT
+            self.assertNotEqual(base, ntp05_commitment_words(altered, ctx), index)
+
+    def test_header_and_absorb_schedule_shape(self):
+        ctx = self.context()
+        header = ntp05_header(ctx)
+        self.assertEqual(len(header), NTP05_HEADER_LEN)
+        self.assertEqual(NTP05_HEADER_LEN, 44)
+        self.assertEqual(header[0], 27)
+        self.assertEqual(bytes(header[1:28]), b"NTPv0.5-Poseidon2-Commit-v1")
+        blocks = ntp05_absorb_blocks(canonical_words(self.vector()), ctx)
+        self.assertEqual(len(blocks), NTP05_SPONGE_BLOCKS)
+        self.assertTrue(all(len(block) == 15 for block in blocks))
+        self.assertTrue(all(value == 0 for value in blocks[2][14:]))
+        self.assertTrue(all(value == 0 for value in blocks[3][4:]))
+        for block in blocks[4:]:
+            self.assertTrue(all(value == 0 for value in block[12:]))
+
+
+class TestNtp05FrameHeader(unittest.TestCase):
+    def context(self) -> Ntp05Context:
+        return Ntp05Context(0x1234, 0x0102030405060708, 2, 7)
+
+    def test_build_and_parse_prefix(self):
+        ctx = self.context()
+        commitment = (1, 2, 3, 4, 5, 6, 7, 8)
+        proof = b"{}"
+        prefix = build_frame_prefix(ctx, commitment, proof)
+        self.assertEqual(len(prefix), NTP05_FRAME_HEADER_LEN + len(proof))
+        frame = prefix + b"\x00" * 16 + b"\x11" * 16
+        parsed = parse_frame_header(frame)
+        self.assertEqual(parsed.version, NTP05_WIRE_VERSION)
+        self.assertEqual(parsed.flags, NTP05_FLAGS)
+        self.assertEqual(parsed.context, ctx)
+        self.assertEqual(parsed.commitment, commitment)
+        self.assertEqual(parsed.proof, proof)
+        self.assertEqual(parsed.ciphertext, b"\x00" * 16)
+        self.assertEqual(parsed.tag, b"\x11" * 16)
+        self.assertEqual(len(frame), NTP05_FRAME_OVERHEAD + len(proof))
+
+    def test_parse_rejects_malformed(self):
+        ctx = self.context()
+        commitment = (1, 2, 3, 4, 5, 6, 7, 8)
+        proof = b"{}"
+        prefix = bytearray(build_frame_prefix(ctx, commitment, proof))
+        good = bytes(prefix) + b"\x00" * 32
+        self.assertEqual(parse_frame_header(good).proof_len, 2)
+
+        cases = []
+        bad_version = bytearray(good)
+        bad_version[4] = 0x05
+        cases.append(bytes(bad_version))
+        bad_magic = bytearray(good)
+        bad_magic[0] = 0
+        cases.append(bytes(bad_magic))
+        reserved_flag = bytearray(good)
+        reserved_flag[5] |= 0x20
+        cases.append(bytes(reserved_flag))
+        missing_mera = bytearray(good)
+        missing_mera[5] = 0
+        cases.append(bytes(missing_mera))
+        noncanonical = bytearray(good)
+        struct.pack_into("<I", noncanonical, 28, BABYBEAR_PRIME)
+        cases.append(bytes(noncanonical))
+        oversized = bytearray(good)
+        struct.pack_into("<I", oversized, 60, NTP05_MAX_PROOF_BYTES + 1)
+        cases.append(bytes(oversized))
+        empty_proof = bytearray(good)
+        struct.pack_into("<I", empty_proof, 60, 0)
+        cases.append(bytes(empty_proof))
+        cases.append(good[:-1])
+        cases.append(good + b"\x00")
+        cases.append(good[:30])
+        for case in cases:
+            with self.assertRaises(ValueError):
+                parse_frame_header(case)
+
+        with self.assertRaises(ValueError):
+            build_frame_prefix(ctx, commitment, b"")
+        with self.assertRaises(ValueError):
+            build_frame_prefix(ctx, commitment, b"x" * (NTP05_MAX_PROOF_BYTES + 1))
+        with self.assertRaises(ValueError):
+            build_frame_prefix(ctx, (BABYBEAR_PRIME, 2, 3, 4, 5, 6, 7, 8), b"{}")
+        with self.assertRaises(ValueError):
+            build_frame_prefix(Ntp05Context(0x1234, 1, 2, 0), commitment, b"{}")
+
+
+if __name__ == "__main__":
+    unittest.main()

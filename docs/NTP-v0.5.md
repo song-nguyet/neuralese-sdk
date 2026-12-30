@@ -2,7 +2,7 @@
 
 > **Status:** draft research extension (`neuralese-sdk` `v4.2.0`, 2026-12-30) · **Magic:** `NTP2` · **Wire version:** `0x06` · **Frame length:** `96 + proof_len` bytes (proof capped at 256 KiB; measured 237,072 bytes on the conformance vector)
 > **Backend:** Plonky3 `0.8.0` (`p3-uni-stark`, `p3-fri::HidingFriPcs`, `p3-merkle-tree::MerkleTreeHidingMmcs`; dual-licensed MIT OR Apache-2.0)
-> **Implementations:** Rust `crates/neuralese-sdk-core/src/ntp_v05.rs` (core proof/commitment/frame) and the explicit proxy routes in `http_proxy.rs`
+> **Implementations:** Rust `crates/neuralese-sdk-core/src/ntp_v05.rs` (core proof/commitment/frame) and the explicit proxy routes in `http_proxy.rs`; independent pure-Python stdlib canonical encoding, Poseidon2 commitment, and bounded frame-header parser in `python/neuralese_sdk/ntp05.py`
 > **Relationship to v0.4:** v0.4 (`0x05`, 76 B) is byte-for-byte unchanged. v0.5 is opt-in and is never silently substituted for a requested v0.4 frame.
 
 ## 1. What v0.5 proves — and what it does not prove
@@ -150,7 +150,7 @@ Expected commitment bytes (little-endian words):
 93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736
 ```
 
-Proof verification for this vector must return `Ok(())` (the randomized proof bytes are not pinned). This vector is asserted by `ntp_v05::tests::v05_conformance_vector_matches_documented_commitment`.
+Proof verification for this vector must return `Ok(())` (the randomized proof bytes are not pinned). This vector is asserted by the Rust test `ntp_v05::tests::v05_conformance_vector_matches_documented_commitment` and independently reproduced bit-for-bit by `python/neuralese_sdk/ntp05.py` (`tests/test_ntp05_commitment.py`). The Python stdlib module implements canonical encoding, the 25-block Poseidon2 absorption schedule, commitment bytes, and bounded frame-header parsing; STARK proof and AEAD verification remain in the Rust verifier.
 
 ## 8. Measured cost
 
