@@ -5,9 +5,10 @@ edition = "2021"
 license = "MIT"
 description = "Unified 10-Layer Post-Language AI Decalogy Rust SDK, Zero-Dep Safetensors BF16/F32 Runner, Native MCP Server & Local HTTP Firewall Proxy"
 
-# NTP v0.5 (wire 0x06) adds the first non-zero dependency: the Plonky3 0.8.0 toolkit
-# (MIT OR Apache-2.0), used by `ntp_v05` for hiding-FRI zero-knowledge proofs over the
-# Poseidon2 commitment circuit. v0.1-v0.4 code paths do not use it.
+# NTP v0.5 (wire 0x06) adds non-zero dependencies: the Plonky3 0.8.0 toolkit
+# (MIT OR Apache-2.0) for hiding-FRI zero-knowledge proofs over the Poseidon2 commitment
+# circuit, plus `flate2` for the bounded N5Z1 proof compression envelope. v0.1-v0.4 code
+# paths do not use these dependencies.
 [dependencies]
 p3-air = "0.8.0"
 p3-baby-bear = "0.8.0"
