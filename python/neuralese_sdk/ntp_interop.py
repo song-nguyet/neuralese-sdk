@@ -135,6 +135,11 @@ def load_corpus(vectors_path: Path | str, manifest_path: Optional[Path | str] = 
 
 def _unpacked_to_dict(obj: Any) -> Dict[str, Any]:
     out = dataclasses.asdict(obj)
+    # The frozen v1 corpus predates the clarification that this field is a sender claim;
+    # expose the legacy expected key in the conformance view while the live objects keep only
+    # the honest `claimed_10layer_mask` attribute.
+    if "claimed_10layer_mask" in out and "certified_10layer_mask" not in out:
+        out["certified_10layer_mask"] = out["claimed_10layer_mask"]
     if "bulk_ir_state" in out:
         out["bulk_ir_state"] = [float(x) for x in out["bulk_ir_state"]]
     return out
