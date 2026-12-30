@@ -205,18 +205,19 @@ impl SafeTensorsFile {
                     return Err(format!("Invalid safetensors metadata for tensor '{name}'"));
                 }
                 let element_size = match dtype.as_str() {
-                    "F32" => Some(4usize),
-                    "BF16" => Some(2usize),
-                    _ => None,
+                    "I8" | "U8" | "BOOL" | "F8_E4M3" | "F8_E5M2" | "F8_E8M0" | "F8_E4M3FN"
+                    | "F8_E4M3FNUZ" | "F8_E5M2FNUZ" => 1usize,
+                    "I16" | "U16" | "F16" | "BF16" => 2usize,
+                    "I32" | "U32" | "F32" => 4usize,
+                    "I64" | "U64" | "F64" => 8usize,
+                    _ => return Err(format!("Unsupported safetensors dtype '{dtype}' for tensor '{name}'")),
                 };
-                if let Some(element_size) = element_size {
-                    let elements = shape.iter().try_fold(1usize, |acc, &n| acc.checked_mul(n))
-                        .ok_or_else(|| format!("Tensor '{name}' shape overflows usize"))?;
-                    let expected_bytes = elements.checked_mul(element_size)
-                        .ok_or_else(|| format!("Tensor '{name}' byte size overflows usize"))?;
-                    if expected_bytes != end - start {
-                        return Err(format!("Tensor '{name}' shape does not match data_offsets"));
-                    }
+                let elements = shape.iter().try_fold(1usize, |acc, &n| acc.checked_mul(n))
+                    .ok_or_else(|| format!("Tensor '{name}' shape overflows usize"))?;
+                let expected_bytes = elements.checked_mul(element_size)
+                    .ok_or_else(|| format!("Tensor '{name}' byte size overflows usize"))?;
+                if expected_bytes != end - start {
+                    return Err(format!("Tensor '{name}' shape does not match data_offsets"));
                 }
                 entries.push(SafeTensorEntry {
                     name,
@@ -392,6 +393,17 @@ mod tests {
     #[test]
     fn test_rejects_shape_offset_mismatch() {
         let hdr = br#"{"bad":{"dtype":"F32","shape":[4,3],"data_offsets":[0,4]}}"#;
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&(hdr.len() as u64).to_le_bytes());
+        buf.extend_from_slice(hdr);
+        buf.extend_from_slice(&0.0f32.to_le_bytes());
+        let err = SafeTensorsFile::from_bytes(&buf).unwrap_err();
+        assert!(err.contains("shape does not match data_offsets"));
+    }
+
+    #[test]
+    fn test_rejects_shape_offset_mismatch_for_f64() {
+        let hdr = br#"{"bad":{"dtype":"F64","shape":[2],"data_offsets":[0,4]}}"#;
         let mut buf = Vec::new();
         buf.extend_from_slice(&(hdr.len() as u64).to_le_bytes());
         buf.extend_from_slice(hdr);
