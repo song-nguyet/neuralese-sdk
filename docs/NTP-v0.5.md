@@ -1,0 +1,177 @@
+# NTP Frame v0.5 — zero-knowledge phase commitment (`wire version 0x06`)
+
+> **Status:** draft research extension (`neuralese-sdk` `v4.2.0`, 2026-12-30) · **Magic:** `NTP2` · **Wire version:** `0x06` · **Frame length:** `96 + proof_len` bytes (proof capped at 256 KiB; measured 237,072 bytes on the conformance vector)
+> **Backend:** Plonky3 `0.8.0` (`p3-uni-stark`, `p3-fri::HidingFriPcs`, `p3-merkle-tree::MerkleTreeHidingMmcs`; dual-licensed MIT OR Apache-2.0)
+> **Implementations:** Rust `crates/neuralese-sdk-core/src/ntp_v05.rs` (core proof/commitment/frame) and the explicit proxy routes in `http_proxy.rs`
+> **Relationship to v0.4:** v0.4 (`0x05`, 76 B) is byte-for-byte unchanged. v0.5 is opt-in and is never silently substituted for a requested v0.4 frame.
+
+## 1. What v0.5 proves — and what it does not prove
+
+The public statement is:
+
+> I know exactly 64 canonical coordinates whose domain-separated Poseidon2 commitment equals the public commitment, and whose proof context equals this frame's session ID, basis ID, epoch, and sequence.
+
+The statement **does not** prove that the 64 coordinates are the output of the SSPJ sanitization algorithm, that they came from a particular raw input, or that the MERA payload was derived from them. The `FLAG_SSPJ` bit is therefore not set on a v0.5 frame. The encrypted payload still carries the four MERA values, and the commitment is checked against the authenticated frame header. This is a research protocol extension, not a production-security claim and not an independent audit.
+
+## 2. Canonical coordinate encoding
+
+Numbers are little-endian on the wire.
+
+- Each coordinate `x` is finite, `|x| <= 4`, and on the grid `k * 2^-28` for an integer `k`.
+- The canonical word is `round(x * 2^28)` as a signed 32-bit integer; `k` lies in `[-2^30, 2^30]`, which fits in two's-complement `i32` and is computed as `u32 = k as i32 as u32`.
+- Off-grid values (including `NaN`, infinities, values with `|x| > 4`, and values whose scaled fraction is not within `1e-9` of an integer) are rejected. They are never rounded to a nearby grid point.
+- The 32-bit word is split into four signed little-endian bytes. Each signed byte `limb` is absorbed as the BabyBear field element `limb` when non-negative and `p - |limb|` when negative (`p = BabyBear` prime).
+
+The circuit represents each word by 32 Boolean bits and enforces the signed range `[-2^30, 2^30]`:
+
+- `b31 = 1` requires `b30 = 1`;
+- `b31 = 0, b30 = 1` requires all lower 30 bits to be zero (only `+2^30` is allowed in that top-bit pattern);
+- signed limbs are derived linearly from the bits as `sum_{j<7} b_j 2^j - 128*b7`.
+
+## 3. Commitment primitive (Poseidon2 BabyBear)
+
+All parameters are pinned in code (no implicit library defaults are relied on in the specification):
+
+| Parameter | Value |
+| :--- | :--- |
+| Field | BabyBear, prime `p = 0x78000001` |
+| Permutation | Poseidon2, width `t = 16` |
+| Sponge rate / capacity | `15` / `1` |
+| S-box | `x^7` |
+| Round counts | `4` initial external + `13` internal + `4` final external (`21` rounds) |
+| Round constants | `p3-baby-bear 0.8.0` `BABYBEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL`, `..._INTERNAL`, `..._EXTERNAL_FINAL` |
+| External linear layer | `p3-poseidon2` `MDSMat4` light permutation (4×4 `[2,3,1,1; 1,2,3,1; 1,1,2,3; 3,1,1,2]` block transform plus the `16×16` light outer circulant) |
+| Internal linear layer | `(J + Diag(V))` with `V = [-2, 1, 2, 1/2, 3, 4, -1/2, -3, -4, 1/2^8, 1/4, 1/8, 1/2^27, -1/2^8, -1/16, -1/2^27]` |
+
+### 3.1 Header
+
+The absorbed header has `44` field elements:
+
+```text
+[0]        len(domain) = 27
+[1..28]    UTF-8 bytes of "NTPv0.5-Poseidon2-Commit-v1" as field elements
+[28..44]   context limbs, in this order:
+             session_id (u16), basis_id (u64), epoch (u16), seq (u64)
+           each integer split into four 15-bit little-endian limbs:
+             (value >> (15 * i)) & 0x7fff, i = 0..3
+```
+
+### 3.2 Absorption schedule
+
+The fixed schedule uses `25` permutations of the width-16 state (starting from all zeros). Each block adds its 15-lane chunk into `state[0..15]` and permutes the state; the capacity lane `state[15]` is never absorbed into.
+
+| Block | Lanes `0..14` |
+| :--- | :--- |
+| `0` | header `[0..15]` |
+| `1` | header `[15..30]` |
+| `2` | header `[30..44]` in lanes `0..13`; lane `14` is zero |
+| `3` | coordinate 0's four limbs in lanes `0..3`; lanes `4..14` zero |
+| `4..24` | for `g = block - 4`, coordinates `1 + 3g`, `2 + 3g`, `3 + 3g` as 12 limbs in lanes `0..11`; lanes `12..14` zero |
+
+Thus coordinates `0..63` are absorbed exactly once and all unused lanes are fixed zero.
+
+The **commitment** is the first 8 BabyBear state elements after the 25th permutation, each exported as its canonical `u32` (`< p`) and encoded little-endian, giving 32 bytes. In code this is `ntp05_commitment(vector, context)` / `Commitment = [u32; 8]`.
+
+## 4. Proof relation and verifier format
+
+`prove_opening(vector, context)` proves the opening relation with the Plonky3 univariate AIR in `ntp_v05.rs`; `verify_opening(commitment, context, proof)` checks it.
+
+Circuit shape and parameters are pinned as follows:
+
+- Trace: 32 blocks × 32 rows = `1024` rows, width `194` main columns.
+  - Rows 0..=24 are the 25 sponge blocks: row 0 applies the initial external linear layer; rows 1..=21 execute the 21 Poseidon2 rounds; rows 22..=31 hold the state at the block output.
+  - Blocks 25..=31 are fixed-zero padding blocks that carry the final state to the last row.
+  - Sponge chaining is enforced at block boundaries; the public commitment is checked against the final state row.
+- S-box degree is decomposed into four degree-2 constraints (`u^2`, `u^3`, `u^6`, `u^7`) so the quotient degree stays low; canonical coordinate bit/range checks are degree 2.
+- Periodic public selectors choose the round, block start, idle state, and block end. No selector is witness-controlled.
+- Hiding-FRI parameters: `log_blowup = 2`, `log_final_poly_len = 0`, `max_log_arity = 1`, `num_queries = 25`, `query_proof_of_work_bits = 16`, `batch_proof_of_work_bits = 0`, `commit_proof_of_work_bits = 0`, `GATE_NUM_RANDOM_CODEWORDS = 4` (minimum required by Plonky3's hiding budget). With `log_blowup=2` and 25 queries plus 16 bits of query grinding, the simple conjectured query-soundness budget is roughly `25*2 + 16 = 66` bits; this is a research parameter set, not an audited production security level.
+- The proof is serialized with `serde_json` as `p3_uni_stark::Proof<OpeningConfig>`. The wire proof is **not deterministic** because hiding masks, Merkle salts, and proof-of-work witnesses use fresh OS randomness at proving time. Deserialization happens only after the `proof_len` cap check; malformed, empty, truncated, or over-cap proof bytes are rejected without panicking.
+- `MAX_NTP05_PROOF_BYTES = 256 * 1024 = 262144` bytes. `Ntp05Proof` enforces non-empty and `<= cap` on construction and on `verify_opening`.
+
+The AIR rejects a wrong commitment word, every altered context field (`session_id`, `basis_id`, `epoch`, `seq`), altered proof bytes, off-grid/invalid coordinates before proving, and a non-canonical commitment word encoding (`word >= 0x78000001`).
+
+## 5. Wire frame layout (`0x06`)
+
+The v0.5 frame is variable length; `proof_len` is `u32` little-endian and must satisfy `1 <= proof_len <= 262144`.
+
+| Offset | Size | Field |
+| :--- | ---: | :--- |
+| `0..4` | 4 | magic `NTP2` |
+| `4` | 1 | wire version `0x06` |
+| `5` | 1 | flags `NTP05_FLAGS = 0x1e` (`LINDBLAD | MERA_16X | TOPOS_SHEAF | SPLIT_PRIVACY`; `FLAG_SSPJ=0x01` is not set) |
+| `6..8` | 2 | `session_id` (`u16` LE) |
+| `8..10` | 2 | `boundary_dim = 64` (`u16` LE) |
+| `10..12` | 2 | `bulk_ir_dim = 4` (`u16` LE) |
+| `12..20` | 8 | `epoch_seq = (epoch << 48) | seq` (`u64` LE; `seq` in `1..=2^48-1`) |
+| `20..28` | 8 | `basis_id` (`u64` LE) |
+| `28..60` | 32 | commitment: 8 canonical BabyBear `u32` LE (`< 0x78000001`) |
+| `60..64` | 4 | `proof_len` (`u32` LE; bounded before proof allocation) |
+| `64..64+proof_len` | `proof_len` | serialized proof bytes |
+| `64+proof_len .. +16` | 16 | ChaCha20-Poly1305 ciphertext of four finite `f32` MERA values (16 B LE) |
+| `64+proof_len+16 .. +32` | 16 | Poly1305 tag |
+
+Total frame length is exactly `96 + proof_len` bytes. The AEAD uses the existing v0.4 session directional keys/IVs and the same `epoch_seq` nonce derivation; **AAD is the entire prefix `frame[0..64+proof_len]`** (header + commitment + proof length + proof bytes), so changing any header, commitment, or proof byte fails authentication. The receiver validates magic/version/flags/dimensions/session/epoch/basis/lengths, opens the AEAD, checks the four payload floats are finite, verifies the zero-knowledge proof against the public commitment and context, then checks the replay window and only then calls `accept(seq)`. A failed proof or AEAD leaves sequence/replay state unchanged.
+
+`pack_v05(vector)` commits directly to the supplied 64 canonical coordinates (it does not run SSPJ sanitization) and encrypts the four MERA values computed from that vector. `verify_v05(frame)` returns `Ntp05UnpackedFrame { version, flags, context, commitment, bulk_ir_state }` and never exposes the witness vector.
+
+## 6. HTTP proxy routes
+
+The explicit routes reuse the existing authentication, origin, audit, session-confirmation, body-size (1 MiB), and halt policies:
+
+- `POST /v2/ntp05-pack` — body `{ "thought" | "vector": [64 canonical numbers] }`; requires a confirmed session header/field. Response carries `protocol: "NTP-frame-v0.5"`, `wire_version: "0x06"`, `session_key`, `session_id`, `epoch`, `seq`, `ntp05_wire_bytes`, `proof_verified: true`, and `frame_hex`. The server also runs the proof check before reporting `proof_verified`.
+- `POST /v2/ntp05-verify-unpack` — body `{ "frame_hex": "..." }`; rejects oversized frames before verification. Response carries `ntp05_verified: true`, `proof_verified: true`, `wire_version: "0x06"`, session/context fields, `commitment_hex`, and `bulk_ir_state` with exactly four finite values. It never returns the 64-coordinate witness. Missing/malformed frames, invalid proof/header bytes, replay, wrong context, and over-cap proof lengths return bounded 4xx JSON with `ntp05_verified: false` and `proof_verified: false` and do not mutate session replay state. Unconfirmed sessions return `403` with `c_confirm_required: true`.
+
+## 7. Conformance vector
+
+Fixed context:
+
+```text
+session_id = 0xC6A2
+basis_id   = 0x46275B69C8950CB6
+epoch      = 3
+seq        = 9
+```
+
+Fixed canonical vector:
+
+```text
+vector[i] = (i - 32) * 1024 * 2^-28     for i = 0..63
+```
+
+Expected commitment words (BabyBear, decimal):
+
+```text
+[995154067, 1833910189, 174209907, 923314192, 664731423, 1143688679, 1573223995, 912726468]
+```
+
+Expected commitment bytes (little-endian words):
+
+```text
+93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736
+```
+
+Proof verification for this vector must return `Ok(())` (the randomized proof bytes are not pinned). This vector is asserted by `ntp_v05::tests::v05_conformance_vector_matches_documented_commitment`.
+
+## 8. Measured cost
+
+Measured on 2026-12-30 on `aarch64-linux-android` (Termux, Rust `1.100.0`), **unoptimized debug test build**, on the conformance vector above:
+
+- serialized proof size: **237,072 bytes** (`0x39e10`), below the 256 KiB cap (proof bytes vary slightly with randomized masking values; the test enforces the cap on every generated proof);
+- `prove_opening`: ~**10.2 s**;
+- `verify_opening`: ~**123 ms** (includes the 16-bit query-grinding check).
+
+These are research measurements, not a performance guarantee or production benchmark. A frame carrying this proof is roughly 237 KB (hex-encoded HTTP `frame_hex` is about 474 KB), far larger than the fixed 76-byte v0.4 frame; no compact-frame claim is made.
+
+## 9. Compatibility and downgrade behavior
+
+- v0.1–v0.4 wire formats and behaviors are unchanged; `0x05` frames remain 76 bytes and use the v0.4 APIs/routes.
+- v0.5 is opt-in via `pack_v05` / `verify_v05` and `/v2/ntp05-*`. A v0.5 verifier rejects `0x05` frames (and vice versa); there is no silent downgrade from a requested v0.5 exchange.
+- `NTP-v0.4.md` §6 now records that v0.4's `phase_commit` is authenticated metadata and does not prove an opening of the hidden vector; v0.5 closes that specific gap with the narrower statement in §1 above.
+
+## 10. Known limits
+
+1. No claim is made about SSPJ sanitization, data provenance, or the derivation of the encrypted MERA payload from the hidden coordinates.
+2. The proof system and parameters are a research configuration using Plonky3 `0.8.0`; no independent audit or production security claim is made. The conjectured query budget is about 66 bits under the simple `queries × log_blowup + grinding` heuristic; treat it as a draft protocol parameter.
+3. The commitment and frame header remain public metadata; only the 64-coordinate vector and the four-value MERA payload are hidden (the former by the zero-knowledge proof, the latter by AEAD).
+4. The prover depends on OS randomness for hiding masks/salts; a deterministic/seeded RNG must not be used for real proofs.
+5. Proof serialization currently uses JSON for portability; binary compaction can be added in a future wire-version revision.
