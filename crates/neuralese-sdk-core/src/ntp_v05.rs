@@ -995,7 +995,7 @@ fn opening_config_with_rngs(val_rng: StdRng, pcs_rng: StdRng) -> OpeningConfig {
         log_blowup: 2,
         log_final_poly_len: 0,
         max_log_arity: 1,
-        num_queries: 25,
+        num_queries: 32,
         batch_proof_of_work_bits: 0,
         commit_proof_of_work_bits: 0,
         query_proof_of_work_bits: 16,
@@ -1667,8 +1667,14 @@ mod tests {
         let serialized_proof: OpeningProof =
             bincode::deserialize(&raw_binary).expect("decode bincode proof");
         let legacy_json = serde_json::to_vec(&serialized_proof).expect("legacy JSON proof");
-        verify_with_config(&cfg, commitment, &c, &legacy_json)
-            .expect("legacy raw JSON proof remains accepted");
+        if legacy_json.len() <= MAX_NTP05_PROOF_BYTES {
+            verify_with_config(&cfg, commitment, &c, &legacy_json)
+                .expect("legacy raw JSON proof remains accepted when within cap");
+        } else {
+            assert!(verify_with_config(&cfg, commitment, &c, &legacy_json)
+                .unwrap_err()
+                .contains("cap"));
+        }
         let mut legacy_encoder =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
         legacy_encoder.write_all(&legacy_json).unwrap();

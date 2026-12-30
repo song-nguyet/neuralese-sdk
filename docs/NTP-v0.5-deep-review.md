@@ -160,10 +160,10 @@ Conformance vector (`session_id=0xC6A2`, `basis_id=0x46275B69C8950CB6`, `epoch=3
 
 - Commitment words: `[995154067, 1833910189, 174209907, 923314192, 664731423, 1143688679, 1573223995, 912726468]`
 - Commitment hex: `93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736`
-- Proof size: ~81–83 KB (`N5B1`), cap 256 KiB.
-- Debug test build on `aarch64-linux-android`, Rust `1.100.0`: prove ~10.1 s, verify ~120 ms.
-- Release test build same host: prove ~186 ms, verify ~4.4 ms.
-- `neuralese-cli ntp05-bench` release run: 83,027 proof bytes / 83,123 frame bytes, ~151 ms prove+seal, ~4.3 ms verify+unpack, tamper/replay rejected.
+- Proof size: ~97–101 KB (`N5B1`), cap 256 KiB.
+- Debug test build on `aarch64-linux-android`, Rust `1.100.0`: prove ~9.6 s, verify ~134 ms.
+- Release test build same host: prove ~165 ms, verify ~4.5 ms.
+- `neuralese-cli ntp05-bench` release run: ~96.6 KB proof / ~96.7 KB frame, ~210 ms prove+seal, ~5.9 ms verify+unpack; tamper/replay rejected.
 
 Commands:
 
@@ -176,7 +176,7 @@ cargo run --release -p neuralese-cli -- ntp05-bench
 
 ## 11. Residual risks and recommendations
 
-1. **Security budget is draft-grade.** `25 queries × log_blowup 2 + 16-bit grinding ≈ 66-bit` simple heuristic; increase parameters or obtain cryptanalysis before any deployment beyond research.
+1. **Security budget is draft-grade.** `32 queries × log_blowup 2 + 16-bit grinding ≈ 80-bit` simple heuristic; increase parameters or obtain cryptanalysis before any deployment beyond research.
 2. **No independent audit.** AIR/Poseidon2 constraints are verified by tests and native-permutation equivalence, not formal verification. An independent review of the AIR and Plonky3 version/pinning is recommended.
 3. **Legacy proof encodings.** `N5Z1`/raw JSON acceptance keeps compatibility with earlier drafts; future versions should remove legacy encodings if not needed.
 4. **Python cannot verify STARK proofs.** The Python AEAD path requires a trusted callback; do not represent Python-only checks as proof verification.
