@@ -103,7 +103,7 @@ Bounds:
 
 - `MAX_NTP05_PROOF_BYTES = 256 * 1024` applies to the complete wire blob before any proof decode/allocation.
 - `MAX_NTP05_DECODED_PROOF_BYTES = 1024 * 1024` applies after bounded DEFLATE expansion (`Read::take(limit + 1)`), preventing decompression bombs.
-- Malformed/truncated/mutated compressed data, crafted invalid bincode, invalid `N5Z1` JSON, empty proof blobs, and over-cap blobs are rejected without panics. Tests mutate the valid proof at many offsets, truncate at multiple points, and feed crafted garbage payloads.
+- Malformed/truncated/mutated compressed data, crafted invalid bincode, invalid `N5Z1` JSON, empty proof blobs, and over-cap blobs are rejected without panics. Tests mutate the valid proof at many offsets, truncate at multiple points, and feed crafted garbage payloads. Both the DEFLATE stream and bincode payload are canonical-strict: trailing compressed bytes and trailing bincode bytes are rejected.
 - Legacy raw JSON/N5Z1 paths are retained only for compatibility with earlier v0.5 drafts and remain under the same wire cap and strict proof verification.
 
 Residual nuance: the verifier accepts legacy encodings by design; a future protocol revision that requires canonical proof encoding should remove those branches. The proof itself is randomized (masking, Merkle salts, PoW), so proof bytes cannot be pinned deterministically.
