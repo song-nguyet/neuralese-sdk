@@ -153,8 +153,8 @@ function packNtp2(tamper) {
   document.getElementById('out').textContent =
 `[NTP/2 BINARY HOLOGRAPHIC WIRE FRAME INSPECTOR — 52 BYTES (4.92x WIRE / 16x MERA)]
 • Header Magic / Ver  : "NTP2" (0x4e545032) | Version = 2 | Flags = 0x1F (SSPJ|LINDBLAD|MERA|TOPOS|PRIVACY)
-• Attestation Witness : 10-Layer Mask = 0x03FF ✓ | Lindblad CHSH = 1.4142 <= 2.0 | Heyting = 729/729
-• ZK Phase Commitment : ntp1-zk://9b21f04d71a9c4e2
+• Sender-Claimed Witness : 10-Layer Claim = 0x03FF | CHSH = 1.4142 <= 2.0 | Heyting = 729/729 (not remote attestation)
+• Phase Commitment       : ntp1-zk://9b21f04d71a9c4e2 (legacy label; keyed commitment, not ZK)
 • Wire Hex (52 Bytes) : ${hex.slice(0, 56)}
                         ${hex.slice(56)}
 • Cryptographic MAC   : ${ok ? 'VERIFIED ✓ (Authentic Untampered NTP/2 Packet)' : 'REJECTED ✕ (ERR: NTP/2 Cryptographic MAC Tamper Detected at Byte 31!)'}`;

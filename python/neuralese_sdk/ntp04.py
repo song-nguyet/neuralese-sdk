@@ -29,6 +29,7 @@ from .ntp2 import (
     FLAG_TOPOS_SHEAF,
     MASK64,
     NTP2_MAGIC,
+    SENDER_CLAIMED_WITNESS,
     mera_isometric_compress_16x,
     sspj_sanitize_vector,
 )
@@ -62,7 +63,7 @@ class Ntp04UnpackedFrame:
     seq: int
     basis_id: int
     phase_commit: int
-    certified_10layer_mask: int
+    claimed_10layer_mask: int
     chsh_x10000: int
     heyting_triples: int
     bulk_ir_state: Tuple[float, float, float, float]
@@ -203,7 +204,7 @@ class Ntp04Session:
         sanitized = sspj_sanitize_vector(padded, r_cut=32, sigma_perp=0.02, seed=20261216)
         bulk_ir, _ = mera_isometric_compress_16x(sanitized)
         flags = FLAG_SSPJ | FLAG_LINDBLAD | FLAG_MERA_16X | FLAG_TOPOS_SHEAF | FLAG_SPLIT_PRIVACY
-        witness = 0x03FF | (14142 << 16) | (729 << 32)
+        witness = SENDER_CLAIMED_WITNESS
         aead_key, nonce_iv, commit_key = self._send_keys
         aad = struct.pack(
             "<4sBBHHHQQQQ",
@@ -246,7 +247,7 @@ class Ntp04Session:
             raise ValueError("NTP v0.4 reserved witness bits non-zero")
         mask10, chsh, heyting = witness & 0x03FF, (witness >> 16) & 0xFFFF, (witness >> 32) & 0xFFFF
         if mask10 != 0x03FF or chsh > 20000 or heyting != 729:
-            raise ValueError("NTP v0.4 attestation policy violation")
+            raise ValueError("NTP v0.4 sender-claimed witness compatibility policy violation (not remote attestation)")
         floats = struct.unpack("<4f", pt)
         for idx, val in enumerate(floats):
             if not math.isfinite(val):
@@ -254,7 +255,7 @@ class Ntp04Session:
         self.recv_window.accept(seq)
         return Ntp04UnpackedFrame(
             version=version, flags=flags, session_id=sid, epoch=epoch, seq=seq, basis_id=basis_id,
-            phase_commit=phase_commit, certified_10layer_mask=mask10, chsh_x10000=chsh,
+            phase_commit=phase_commit, claimed_10layer_mask=mask10, chsh_x10000=chsh,
             heyting_triples=heyting, bulk_ir_state=(floats[0], floats[1], floats[2], floats[3]),
         )
 

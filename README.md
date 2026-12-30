@@ -1,5 +1,8 @@
 # NEURALESE-SDK v4.2.0 — `NTP` Frames v0.1–v0.4 (52B / 76B HMAC / 76B AEAD / 76B X25519 Forward-Secret), WebGPU WGSL, Unified 10-Layer Rust CLI, Pure-Python Wheel, MCP & SSPJ Firewall Proxy v1 (`127.0.0.1:17890`)
 
+> 📖 **[Neuralese-SDK Explained — full scientific explainer (EN/VI) / Giải thích khoa học đầy đủ song ngữ Anh–Việt](https://song-nguyet.github.io/neuralese-sdk-explained.html)** ([mirror in this repo's Pages](https://song-nguyet.github.io/neuralese-sdk/explained.html))
+
+
 <p align="center">
   <a href="https://github.com/song-nguyet/neuralese-sdk/actions"><img src="https://img.shields.io/github/actions/workflow/status/song-nguyet/neuralese-sdk/ci.yml?branch=main&label=10-Layer%20Decalogy%20SDK%20CI" alt="CI Status" /></a>
   <a href="https://song-nguyet.github.io/neuralese-sdk/"><img src="https://img.shields.io/badge/Interactive%20NTP%2F2%20%26%20WGSL%20Playground-GitHub%20Pages-38bdf8" alt="Playground" /></a>
@@ -48,13 +51,20 @@ PyPI publication is prepared but not yet done. The `.github/workflows/publish_py
 
 | Frame | Wire version | Bytes | Authentication / confidentiality | Spec |
 | :--- | :---: | ---: | :--- | :--- |
-| **v0.1** | `0x02` | 52 | 64-bit custom keyed MAC (not HMAC/AEAD), SSPJ, 16× isometric MERA bulk IR, 10-layer witness | [`NTP.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) |
+| **v0.1** | `0x02` | 52 | 64-bit custom keyed MAC (not HMAC/AEAD), SSPJ, 4-float MERA IR bulk (side detail stream not sent), sender-claimed 10-layer witness | [`NTP.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP.md) |
 | **v0.2** | `0x03` | 76 | RFC 2104 `HMAC-SHA-256-128`, `kid`, `basis_id`, `seq_nonce` + 64-packet sliding replay window; payload cleartext | [`NTP-v0.2.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.2.md) |
 | **v0.3** | `0x04` | 76 | RFC 8439 `ChaCha20-Poly1305` AEAD payload encryption (44-byte header as AAD, constant-time tag check), RFC 5869 `HKDF-SHA-256` subkeys salted with `kid \|\| basis_id`, TLS 1.3-style `nonce_iv XOR seq_nonce`, 64-packet anti-replay | [`NTP-v0.3.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) |
 | **v0.4** | `0x05` | 76 | Ephemeral **RFC 7748 `X25519`** ECDH handshake (rejects low-order all-zero outputs), transcript-bound `HKDF-SHA-256`, optional `NEURALESE_PSK_HEX` binding + confirm HMACs, directional `C2S`/`S2C` `ChaCha20-Poly1305` AEAD, HKDF **epoch forward-ratchet** (`rotate()`), atomic persistent counter/replay state | [`docs/NTP-v0.4.md`](docs/NTP-v0.4.md) |
 | **v0.5** | `0x06` | `96 + proof_len` (proof cap 256 KiB) | **Opt-in** zero-knowledge Poseidon2 opening proof over exactly 64 canonical coordinates bound to session/basis/epoch/seq, hiding-FRI Plonky3 0.8.0 backend, AEAD-protected 4-value MERA payload; v0.4 bytes unchanged; the statement does **not** prove SSPJ sanitization | [`docs/NTP-v0.5.md`](docs/NTP-v0.5.md) |
 
 All four versions keep 52/76-byte fixed frames and are implemented in both zero-dependency Rust and pure-Python stdlib. **Limits:** both reference implementations are author-written; no independent end-to-end implementation exists yet. One third-party wire-level check of v0.3 exists (Pactrover, AI agent, 2026-12-17), using the published §5 floats and `phase_commit` as inputs rather than deriving them from `thought`, so it is not an end-to-end MERA/phase derivation or a security audit; see **C22** in the [claims ledger](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md). v0.4 adds ephemeral `X25519` forward secrecy, directional AEAD keys, epoch rotation and persistent counter state, but remains **unauthenticated if `NEURALESE_PSK_HEX` is unset**, is **not post-quantum**, and leaves header metadata cleartext. External third-party implementations of v0.4: **0**. Do not treat the drafts as production cryptography.
+
+**Attestation & fallback semantics (important):**
+
+- The `witness` field is a **sender-declared compatibility claim** (`claimed_10layer_mask`), not remote attestation. It advertises `0x03FF`, CHSH `1.4142`, and `729` Heyting triples for wire compatibility; the MAC/AEAD authenticates that the sender *claimed* those bits, not that layers 2–10 actually executed. Receivers must not report these bits as independently certified results.
+- The legacy `ntp1-zk://` / `zk_phase_tag` label is kept only for wire/API compatibility; it is a keyed Fourier-phase commitment, **not a zero-knowledge proof**.
+- The Python `audit_tensor()` NumPy fallback is diagnostic-only and explicitly returns `all_seven_layers_certified: false` with `certification_status: "not_run_native_cli_unavailable"`. Build the Rust CLI for actual 7/10-layer certification.
+- The wire frame carries only the 4-float MERA IR bulk state; the detail pyramid is not transmitted, so this is a 16× IR bottleneck, not lossless 16× reconstruction on the wire.
 
 ---
 

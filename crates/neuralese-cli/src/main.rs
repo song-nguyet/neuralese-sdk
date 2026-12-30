@@ -322,7 +322,7 @@ fn run_safetensors_exec(st_path: PathBuf) -> Result<(), String> {
     let preview = y.iter().take(8).map(|v| format!("{v:.5}")).collect::<Vec<_>>().join(", ");
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     println!(
-        "{{\n  \"engine\": \"NEURALESE-SDK v4.1.0 Zero-Dependency Rust Safetensors Executor\",\n  \"checkpoint\": \"{}\",\n  \"num_tensors\": {},\n  \"detected_architecture\": \"{}\",\n  \"input_dim\": {},\n  \"output_dim\": {},\n  \"output_l2_norm\": {:.6},\n  \"runtime_ms\": {:.3},\n  \"output_prefix_8\": [{}]\n}}",
+        "{{\n  \"engine\": \"NEURALESE-SDK v4.2.0 Zero-Dependency Rust Safetensors Executor\",\n  \"checkpoint\": \"{}\",\n  \"num_tensors\": {},\n  \"detected_architecture\": \"{}\",\n  \"input_dim\": {},\n  \"output_dim\": {},\n  \"output_l2_norm\": {:.6},\n  \"runtime_ms\": {:.3},\n  \"output_prefix_8\": [{}]\n}}",
         st_path.display(),
         num_tensors,
         arch,
