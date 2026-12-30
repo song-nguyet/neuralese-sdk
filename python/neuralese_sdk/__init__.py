@@ -53,6 +53,7 @@ from .ntp05 import (
     NTP05_WIRE_VERSION,
     Ntp05Context,
     Ntp05FrameHeader,
+    Ntp05UnpackedFrame,
     build_frame_prefix,
     canonical_coordinate,
     commitment_hex,
@@ -62,7 +63,9 @@ from .ntp05 import (
     ntp05_commitment,
     ntp05_commitment_words,
     ntp05_header,
+    pack_v05_frame,
     parse_frame_header,
+    verify_v05_frame,
 )
 
 from .translator import (
@@ -157,5 +160,8 @@ __all__ = [
     "ntp05_commitment_words",
     "ntp05_header",
     "parse_frame_header",
+    "Ntp05UnpackedFrame",
+    "pack_v05_frame",
+    "verify_v05_frame",
 ]
 __version__ = "4.2.0"

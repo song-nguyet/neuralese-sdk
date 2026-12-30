@@ -1271,6 +1271,61 @@ pub fn verify_v05_frame_proof(frame: &[u8]) -> Result<(), String> {
     verify_opening(&commitment, &context, &proof)
 }
 
+fn seal_v05_frame_with_proof(
+    session: &mut Ntp04Session,
+    vector: &[f64; NTP05_COORDS],
+    commitment: Commitment,
+    proof_bytes: &[u8],
+) -> Result<Vec<u8>, String> {
+    if session.send_seq >= SEQ48_MASK {
+        return Err("NTP v0.5 send_seq exhausted for current epoch; call rotate()".to_string());
+    }
+    if proof_bytes.is_empty() {
+        return Err("v0.5 proof is empty".to_string());
+    }
+    if proof_bytes.len() > MAX_NTP05_PROOF_BYTES {
+        return Err(format!(
+            "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+            proof_bytes.len()
+        ));
+    }
+    let next_seq = session.send_seq + 1;
+    let epoch_seq = pack_epoch_seq(session.epoch, next_seq)?;
+    let (bulk_ir, _) = mera_isometric_compress_16x(vector);
+    let mut pt = [0u8; 16];
+    for idx in 0..4 {
+        let value = bulk_ir.get(idx).copied().unwrap_or(0.0) as f32;
+        if !value.is_finite() {
+            return Err(format!(
+                "v0.5 MERA compression produced non-finite value at {idx}"
+            ));
+        }
+        pt[idx * 4..(idx + 1) * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut aad = Vec::with_capacity(NTP05_FRAME_HEADER_LEN + proof_bytes.len());
+    aad.extend_from_slice(&NTP2_MAGIC);
+    aad.push(NTP05_WIRE_VERSION);
+    aad.push(NTP05_FLAGS);
+    aad.extend_from_slice(&session.session_id.to_le_bytes());
+    aad.extend_from_slice(&64_u16.to_le_bytes());
+    aad.extend_from_slice(&4_u16.to_le_bytes());
+    aad.extend_from_slice(&epoch_seq.to_le_bytes());
+    aad.extend_from_slice(&session.basis_id.to_le_bytes());
+    for word in commitment {
+        aad.extend_from_slice(&word.to_le_bytes());
+    }
+    aad.extend_from_slice(&(proof_bytes.len() as u32).to_le_bytes());
+    aad.extend_from_slice(proof_bytes);
+    let nonce = make_nonce(&session.send_keys.nonce_iv, epoch_seq);
+    let (ct, tag) = chacha20_poly1305_seal(&session.send_keys.aead_key, &nonce, &aad, &pt);
+    session.send_seq = next_seq;
+    let mut frame = Vec::with_capacity(aad.len() + NTP05_TRAILER_LEN);
+    frame.extend_from_slice(&aad);
+    frame.extend_from_slice(&ct);
+    frame.extend_from_slice(&tag);
+    Ok(frame)
+}
+
 impl Ntp04Session {
     /// Packs a canonical 64-coordinate vector into a `v0.5` (`0x06`) frame, proving knowledge of
     /// its opening and encrypting the 4-value MERA payload with the session AEAD.
@@ -1279,7 +1334,7 @@ impl Ntp04Session {
             return Err("NTP v0.5 send_seq exhausted for current epoch; call rotate()".to_string());
         }
         let next_seq = self.send_seq + 1;
-        let epoch_seq = pack_epoch_seq(self.epoch, next_seq)?;
+        let _ = pack_epoch_seq(self.epoch, next_seq)?;
         let context = Ntp05Context {
             session_id: self.session_id,
             basis_id: self.basis_id,
@@ -1287,47 +1342,7 @@ impl Ntp04Session {
             seq: next_seq,
         };
         let (commitment, proof) = prove_opening(vector, &context)?;
-        let proof_bytes = proof.as_bytes();
-        if proof_bytes.len() > MAX_NTP05_PROOF_BYTES {
-            return Err(format!(
-                "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
-                proof_bytes.len()
-            ));
-        }
-
-        let (bulk_ir, _) = mera_isometric_compress_16x(vector);
-        let mut pt = [0u8; 16];
-        for idx in 0..4 {
-            let value = bulk_ir.get(idx).copied().unwrap_or(0.0) as f32;
-            if !value.is_finite() {
-                return Err(format!("v0.5 MERA compression produced non-finite value at {idx}"));
-            }
-            pt[idx * 4..(idx + 1) * 4].copy_from_slice(&value.to_le_bytes());
-        }
-
-        let mut aad = Vec::with_capacity(NTP05_FRAME_HEADER_LEN + proof_bytes.len());
-        aad.extend_from_slice(&NTP2_MAGIC);
-        aad.push(NTP05_WIRE_VERSION);
-        aad.push(NTP05_FLAGS);
-        aad.extend_from_slice(&self.session_id.to_le_bytes());
-        aad.extend_from_slice(&64_u16.to_le_bytes());
-        aad.extend_from_slice(&4_u16.to_le_bytes());
-        aad.extend_from_slice(&epoch_seq.to_le_bytes());
-        aad.extend_from_slice(&self.basis_id.to_le_bytes());
-        for word in commitment {
-            aad.extend_from_slice(&word.to_le_bytes());
-        }
-        aad.extend_from_slice(&(proof_bytes.len() as u32).to_le_bytes());
-        aad.extend_from_slice(proof_bytes);
-
-        let nonce = make_nonce(&self.send_keys.nonce_iv, epoch_seq);
-        let (ct, tag) = chacha20_poly1305_seal(&self.send_keys.aead_key, &nonce, &aad, &pt);
-        self.send_seq = next_seq;
-        let mut frame = Vec::with_capacity(aad.len() + NTP05_TRAILER_LEN);
-        frame.extend_from_slice(&aad);
-        frame.extend_from_slice(&ct);
-        frame.extend_from_slice(&tag);
-        Ok(frame)
+        seal_v05_frame_with_proof(self, vector, commitment, proof.as_bytes())
     }
 
     /// Verifies a `v0.5` (`0x06`) frame: bounded proof parsing, AEAD open, zero-knowledge opening
@@ -1850,4 +1865,86 @@ mod tests {
         wrong_context.seq += 1;
         assert!(verify_opening(&expected_commitment, &wrong_context, &proof).is_err());
     }
+
+    #[test]
+    fn ntp05_frozen_interop_corpus_cross_language() {
+        use crate::ntp2_protocol::{hex_decode, hex_encode};
+        use crate::ntp_v04::Role;
+        use crate::x25519::x25519_public_key;
+        use std::path::Path;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/ntp05_interop");
+        let raw = std::fs::read_to_string(root.join("vectors_v1.json")).expect("read v0.5 corpus");
+        let json: serde_json::Value = serde_json::from_str(&raw).expect("parse v0.5 corpus");
+        let vectors = json["vectors"].as_array().expect("vectors array");
+        let mut saw_frame_aead = false;
+        for vector in vectors {
+            if vector["operation"].as_str() == Some("frame_aead") {
+                saw_frame_aead = true;
+                let hs = &vector["handshake"];
+                let c_priv_v: [u8; 32] = hex_decode(hs["client_priv_hex"].as_str().unwrap())
+                    .unwrap().try_into().unwrap();
+                let s_priv_v: [u8; 32] = hex_decode(hs["server_priv_hex"].as_str().unwrap())
+                    .unwrap().try_into().unwrap();
+                let c_nonce_v: [u8; 32] = hex_decode(hs["client_nonce_hex"].as_str().unwrap())
+                    .unwrap().try_into().unwrap();
+                let s_nonce_v: [u8; 32] = hex_decode(hs["server_nonce_hex"].as_str().unwrap())
+                    .unwrap().try_into().unwrap();
+                let psk = hs["psk"].as_str().unwrap().as_bytes();
+                let basis = hex_decode(hs["basis_descriptor_hex"].as_str().unwrap()).unwrap();
+                let proof = hex_decode(hs["proof_hex"].as_str().unwrap()).unwrap();
+                let vec_json = vector["vector"].as_array().unwrap();
+                let mut coords = [0.0f64; NTP05_COORDS];
+                for (slot, value) in coords.iter_mut().zip(vec_json) {
+                    *slot = value.as_f64().unwrap();
+                }
+                let c_pub = x25519_public_key(&c_priv_v);
+                let s_pub = x25519_public_key(&s_priv_v);
+                let (mut cli, _) = Ntp04Session::from_handshake(
+                    Role::Client, &c_priv_v, &s_pub, &c_nonce_v, &s_nonce_v, &basis, psk,
+                )
+                .unwrap();
+                let context = Ntp05Context {
+                    session_id: cli.session_id,
+                    basis_id: cli.basis_id,
+                    epoch: cli.epoch,
+                    seq: 1,
+                };
+                let commitment = ntp05_commitment(&coords, &context).unwrap();
+                let frame = seal_v05_frame_with_proof(&mut cli, &coords, commitment, &proof).unwrap();
+                assert_eq!(
+                    hex_encode(&frame),
+                    vector["expect"]["frame_hex"].as_str().unwrap(),
+                    "Python/Rust v0.5 AEAD frame mismatch"
+                );
+                let _ = c_pub;
+                let _ = s_priv_v;
+            }
+        }
+        assert!(saw_frame_aead, "missing frame_aead vector");
+
+        let proof_vectors = json["proof_vectors"].as_array().expect("proof_vectors array");
+        let pv = &proof_vectors[0];
+        let ctx = &pv["context"];
+        let context = Ntp05Context {
+            session_id: ctx["session_id"].as_u64().unwrap() as u16,
+            basis_id: ctx["basis_id"].as_u64().unwrap(),
+            epoch: ctx["epoch"].as_u64().unwrap() as u16,
+            seq: ctx["seq"].as_u64().unwrap(),
+        };
+        let mut coords = [0.0f64; NTP05_COORDS];
+        for (slot, value) in coords.iter_mut().zip(pv["vector"].as_array().unwrap()) {
+            *slot = value.as_f64().unwrap();
+        }
+        let (commitment, proof) = prove_opening(&coords, &context).expect("frozen vector prove");
+        let expected_words: Vec<u32> = pv["expect"]["words"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap() as u32)
+            .collect();
+        assert_eq!(commitment.to_vec(), expected_words);
+        verify_opening(&commitment, &context, &proof).expect("frozen vector proof verifies");
+    }
+
 }

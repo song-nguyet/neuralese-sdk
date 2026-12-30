@@ -20,7 +20,9 @@ from .ntp2 import (
     FLAG_TOPOS_SHEAF,
     MASK64,
     NTP2_MAGIC,
+    mera_isometric_compress_16x,
 )
+from .ntp03 import chacha20_poly1305_open, chacha20_poly1305_seal
 
 NTP05_WIRE_VERSION = 0x06
 NTP05_FLAGS = FLAG_LINDBLAD | FLAG_MERA_16X | FLAG_TOPOS_SHEAF | FLAG_SPLIT_PRIVACY
@@ -60,6 +62,15 @@ class Ntp05FrameHeader:
     proof: bytes
     ciphertext: bytes
     tag: bytes
+
+
+@dataclasses.dataclass(frozen=True)
+class Ntp05UnpackedFrame:
+    version: int
+    flags: int
+    context: Ntp05Context
+    commitment: Tuple[int, ...]
+    bulk_ir_state: Tuple[float, float, float, float]
 
 
 def _mod(x: int) -> int:
@@ -362,3 +373,91 @@ def build_frame_prefix(
     )
     assert len(header) == NTP05_FRAME_HEADER_LEN
     return header + proof
+
+def _make_nonce(iv12: bytes, epoch_seq: int) -> bytes:
+    seq_b = struct.pack("<Q", epoch_seq & MASK64)
+    return iv12[:4] + bytes(a ^ b for a, b in zip(iv12[4:], seq_b))
+
+
+def pack_v05_frame(session, vector: Sequence[float], proof: bytes) -> bytes:
+    """Build an AEAD-protected v0.5 frame using an Ntp04Session's directional keys.
+
+    The STARK proof is supplied by the caller (Python cannot generate one); this helper computes
+    the canonical commitment and MERA payload, seals the frame, and advances `session.send_seq`
+    only after sealing succeeds.
+    """
+    if not isinstance(proof, (bytes, bytearray)) or len(proof) == 0:
+        raise ValueError("v0.5 proof is empty")
+    proof = bytes(proof)
+    if len(proof) > NTP05_MAX_PROOF_BYTES:
+        raise ValueError(
+            f"v0.5 proof is {len(proof)} bytes, exceeding the {NTP05_MAX_PROOF_BYTES}-byte cap"
+        )
+    if session.send_seq >= _SEQ48_MASK:
+        raise ValueError("NTP v0.5 send_seq exhausted for epoch; call rotate()")
+    if not hasattr(session, "_send_keys"):
+        raise TypeError("session must be an Ntp04Session-like object with directional keys")
+    next_seq = session.send_seq + 1
+    context = Ntp05Context(session.session_id, session.basis_id, session.epoch, next_seq)
+    words = canonical_words(vector)
+    commitment = ntp05_commitment_words(vector, context)
+    prefix = build_frame_prefix(context, commitment, proof)
+    bulk_ir, _ = mera_isometric_compress_16x(list(vector))
+    pt = struct.pack("<4f", *[float(v) for v in bulk_ir[:4]])
+    floats = struct.unpack("<4f", pt)
+    if any(not math.isfinite(v) for v in floats):
+        raise ValueError("v0.5 MERA compression produced non-finite value")
+    epoch_seq = ((session.epoch & 0xFFFF) << 48) | next_seq
+    aead_key, nonce_iv, _ = session._send_keys
+    ct, tag = chacha20_poly1305_seal(
+        aead_key, _make_nonce(nonce_iv, epoch_seq), prefix, pt
+    )
+    session.send_seq = next_seq
+    del words
+    return prefix + ct + tag
+
+
+def verify_v05_frame(session, frame: bytes, verify_proof) -> Ntp05UnpackedFrame:
+    """Parse, AEAD-open, and verify a v0.5 frame using a caller-provided proof callback.
+
+    `verify_proof(commitment_tuple, context, proof_bytes)` must return truthy or raise. It runs
+    before replay-window mutation; failure (or AEAD/header/finiteness failure) leaves session
+    state unchanged. This lets the pure-Python stdlib path validate framing/AEAD/commitment while
+    the STARK verifier can be supplied by Rust or another backend.
+    """
+    if not callable(verify_proof):
+        raise TypeError("verify_proof callback is required for NTP v0.5")
+    header = parse_frame_header(frame)
+    if header.context.session_id != session.session_id:
+        raise ValueError(
+            f"NTP v0.5 session_id mismatch: got {header.context.session_id}, expected {session.session_id}"
+        )
+    if header.context.epoch != session.epoch:
+        raise ValueError(
+            f"NTP v0.5 epoch mismatch: got {header.context.epoch}, active {session.epoch}"
+        )
+    if header.context.basis_id != session.basis_id:
+        raise ValueError("NTP v0.5 basis_id mismatch")
+    aad_end = NTP05_FRAME_HEADER_LEN + header.proof_len
+    aead_key, nonce_iv, _ = session._recv_keys
+    pt = chacha20_poly1305_open(
+        aead_key,
+        _make_nonce(nonce_iv, header.epoch_seq),
+        frame[:aad_end],
+        header.ciphertext,
+        header.tag,
+    )
+    floats = struct.unpack("<4f", pt)
+    if any(not math.isfinite(v) for v in floats):
+        raise ValueError("NTP v0.5 decrypted non-finite payload float")
+    if not verify_proof(header.commitment, header.context, header.proof):
+        raise ValueError("NTP v0.5 proof verification failed")
+    session.recv_window.check_fresh(header.context.seq)
+    session.recv_window.accept(header.context.seq)
+    return Ntp05UnpackedFrame(
+        version=header.version,
+        flags=header.flags,
+        context=header.context,
+        commitment=header.commitment,
+        bulk_ir_state=(floats[0], floats[1], floats[2], floats[3]),
+    )

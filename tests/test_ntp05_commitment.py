@@ -5,6 +5,8 @@ import math
 import struct
 import unittest
 
+from neuralese_sdk.ntp02 import DEFAULT_BASIS_DESCRIPTOR
+from neuralese_sdk.ntp04 import Ntp04Session
 from neuralese_sdk.ntp05 import (
     BABYBEAR_PRIME,
     COORD_UNIT,
@@ -27,8 +29,11 @@ from neuralese_sdk.ntp05 import (
     ntp05_commitment,
     ntp05_commitment_words,
     ntp05_header,
+    pack_v05_frame,
     parse_frame_header,
+    verify_v05_frame,
 )
+from neuralese_sdk.x25519 import x25519_public_key
 
 
 class TestNtp05Canonical(unittest.TestCase):
@@ -199,6 +204,97 @@ class TestNtp05FrameHeader(unittest.TestCase):
             build_frame_prefix(ctx, (BABYBEAR_PRIME, 2, 3, 4, 5, 6, 7, 8), b"{}")
         with self.assertRaises(ValueError):
             build_frame_prefix(Ntp05Context(0x1234, 1, 2, 0), commitment, b"{}")
+
+
+class TestNtp05FrameAead(unittest.TestCase):
+    def sessions(self):
+        c_priv = bytes([0x11]) * 32
+        s_priv = bytes([0x22]) * 32
+        c_pub = x25519_public_key(c_priv)
+        s_pub = x25519_public_key(s_priv)
+        c_nonce = bytes([0x33]) * 32
+        s_nonce = bytes([0x44]) * 32
+        psk = b"ntp05-frame-test-psk"
+        cli, _ = Ntp04Session.from_handshake(
+            "client", c_priv, s_pub, c_nonce, s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk
+        )
+        srv, _ = Ntp04Session.from_handshake(
+            "server", s_priv, c_pub, c_nonce, s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk
+        )
+        return cli, srv
+
+    def test_aead_roundtrip_and_state_safety(self):
+        cli, srv = self.sessions()
+        vector = [(i - 32) * 1024.0 * COORD_UNIT for i in range(64)]
+        proof = b"dummy-proof-bytes"
+        frame = pack_v05_frame(cli, vector, proof)
+        self.assertEqual(cli.send_seq, 1)
+        expected_ctx = Ntp05Context(cli.session_id, cli.basis_id, 0, 1)
+        expected_commitment = ntp05_commitment_words(vector, expected_ctx)
+        self.assertEqual(len(expected_commitment), 8)
+
+        seen = {}
+        def accept_all(commitment, context, raw_proof):
+            seen["commitment"] = commitment
+            seen["context"] = context
+            seen["proof"] = raw_proof
+            return True
+
+        snapshot = (
+            srv.recv_window.highest_seq,
+            srv.recv_window.bitmap,
+            srv.recv_window.initialized,
+            srv.send_seq,
+        )
+        # Tampering header/commitment/proof/ciphertext/tag fails AEAD or framing.
+        for offset in (28, NTP05_FRAME_HEADER_LEN, len(frame) - 17, len(frame) - 1):
+            bad = bytearray(frame)
+            bad[offset] ^= 1
+            with self.assertRaises(ValueError):
+                verify_v05_frame(srv, bytes(bad), accept_all)
+        self.assertEqual(
+            snapshot,
+            (
+                srv.recv_window.highest_seq,
+                srv.recv_window.bitmap,
+                srv.recv_window.initialized,
+                srv.send_seq,
+            ),
+        )
+        # Reflection: client cannot open its own C2S frame with recv key.
+        with self.assertRaises(ValueError):
+            verify_v05_frame(cli, frame, accept_all)
+        # Proof callback rejection leaves replay state unchanged.
+        with self.assertRaises(ValueError):
+            verify_v05_frame(srv, frame, lambda *_args: False)
+        self.assertEqual(snapshot, (srv.recv_window.highest_seq, srv.recv_window.bitmap, srv.recv_window.initialized, srv.send_seq))
+        unp = verify_v05_frame(srv, frame, accept_all)
+        self.assertEqual(unp.context, expected_ctx)
+        self.assertEqual(unp.commitment, expected_commitment)
+        self.assertEqual(seen["commitment"], expected_commitment)
+        self.assertEqual(seen["context"], expected_ctx)
+        self.assertEqual(seen["proof"], proof)
+        self.assertEqual(len(unp.bulk_ir_state), 4)
+        accepted = (
+            srv.recv_window.highest_seq,
+            srv.recv_window.bitmap,
+            srv.recv_window.initialized,
+        )
+        self.assertEqual(accepted, (1, 1, True))
+        with self.assertRaises(ValueError):
+            verify_v05_frame(srv, frame, accept_all)
+        self.assertEqual(
+            accepted,
+            (
+                srv.recv_window.highest_seq,
+                srv.recv_window.bitmap,
+                srv.recv_window.initialized,
+            ),
+        )
+        with self.assertRaises(TypeError):
+            verify_v05_frame(srv, frame, None)
+        with self.assertRaises(ValueError):
+            pack_v05_frame(cli, vector, b"")
 
 
 if __name__ == "__main__":
