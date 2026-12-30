@@ -26,8 +26,15 @@ pub const NTP05_WIRE_VERSION: u8 = 0x06;
 /// Plonky3 0.8.0 hiding FRI (`HidingFriPcs::check_hiding_budget`, challenge dimension 4).
 pub const GATE_NUM_RANDOM_CODEWORDS: usize = 4;
 
-/// Upper bound on a length-prefixed v0.5 proof, enforced before decoding or allocating.
+/// Upper bound on a length-prefixed v0.5 proof blob on the wire, enforced before decoding or
+/// allocating.
 pub const MAX_NTP05_PROOF_BYTES: usize = 256 * 1024;
+
+/// Upper bound on the decoded JSON proof after bounded DEFLATE expansion.
+pub const MAX_NTP05_DECODED_PROOF_BYTES: usize = 1024 * 1024;
+
+/// Magic prefix for the compressed proof wire envelope (`N5Z1` + raw DEFLATE of JSON proof).
+pub const NTP05_PROOF_WIRE_MAGIC: &[u8; 4] = b"N5Z1";
 
 /// Scale of the canonical fixed-point coordinate grid.
 ///
@@ -427,6 +434,7 @@ type Val = BabyBear;
 // ---------------------------------------------------------------------------------------------
 
 use std::borrow::Cow;
+use std::io::{Read, Write};
 
 use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
 use p3_challenger::{HashChallenger, SerializingChallenger32};
@@ -1024,8 +1032,24 @@ fn prove_with_config(
     let trace = opening_trace(words, context);
     let proof = p3_uni_stark::prove(config, &air, trace, &[])
         .map_err(|error| format!("v0.5 proof generation failed: {error}"))?;
-    let bytes = serde_json::to_vec(&proof)
+    let raw = serde_json::to_vec(&proof)
         .map_err(|error| format!("v0.5 proof serialization failed: {error}"))?;
+    if raw.len() > MAX_NTP05_DECODED_PROOF_BYTES {
+        return Err(format!(
+            "decoded v0.5 proof is {} bytes, exceeding the {MAX_NTP05_DECODED_PROOF_BYTES}-byte cap",
+            raw.len()
+        ));
+    }
+    let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder
+        .write_all(&raw)
+        .map_err(|error| format!("v0.5 proof compression failed: {error}"))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|error| format!("v0.5 proof compression failed: {error}"))?;
+    let mut bytes = Vec::with_capacity(NTP05_PROOF_WIRE_MAGIC.len() + compressed.len());
+    bytes.extend_from_slice(NTP05_PROOF_WIRE_MAGIC);
+    bytes.extend_from_slice(&compressed);
     if bytes.len() > MAX_NTP05_PROOF_BYTES {
         return Err(format!(
             "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
@@ -1035,12 +1059,7 @@ fn prove_with_config(
     Ok(bytes)
 }
 
-fn verify_with_config(
-    config: &OpeningConfig,
-    commitment: Commitment,
-    context: &Ntp05Context,
-    proof_bytes: &[u8],
-) -> Result<(), String> {
+fn decode_proof_bytes(proof_bytes: &[u8]) -> Result<OpeningProof, String> {
     if proof_bytes.is_empty() {
         return Err("v0.5 proof is empty".to_string());
     }
@@ -1050,8 +1069,35 @@ fn verify_with_config(
             proof_bytes.len()
         ));
     }
-    let proof: OpeningProof = serde_json::from_slice(proof_bytes)
-        .map_err(|error| format!("malformed v0.5 proof encoding: {error}"))?;
+    let json = if proof_bytes.starts_with(NTP05_PROOF_WIRE_MAGIC) {
+        let decoder = flate2::read::DeflateDecoder::new(&proof_bytes[NTP05_PROOF_WIRE_MAGIC.len()..]);
+        let mut limited = decoder.take((MAX_NTP05_DECODED_PROOF_BYTES + 1) as u64);
+        let mut decoded = Vec::new();
+        limited
+            .read_to_end(&mut decoded)
+            .map_err(|error| format!("malformed v0.5 proof encoding: {error}"))?;
+        if decoded.len() > MAX_NTP05_DECODED_PROOF_BYTES {
+            return Err(format!(
+                "decoded v0.5 proof exceeds the {MAX_NTP05_DECODED_PROOF_BYTES}-byte cap"
+            ));
+        }
+        decoded
+    } else {
+        // Legacy uncompressed JSON proof blobs from the pre-compression v0.5 draft remain
+        // accepted when they fit the wire cap; the encoder now always emits `N5Z1`.
+        proof_bytes.to_vec()
+    };
+    serde_json::from_slice(&json)
+        .map_err(|error| format!("malformed v0.5 proof encoding: {error}"))
+}
+
+fn verify_with_config(
+    config: &OpeningConfig,
+    commitment: Commitment,
+    context: &Ntp05Context,
+    proof_bytes: &[u8],
+) -> Result<(), String> {
+    let proof = decode_proof_bytes(proof_bytes)?;
     let air = OpeningAir::new(commitment, context);
     verify(config, &air, &proof, &[])
         .map_err(|error| format!("v0.5 proof verification failed: {error}"))
@@ -1581,10 +1627,30 @@ mod tests {
         let c = context(0xC6A2, 0x4627_5B69_C895_0CB6, 0, 1);
         let vector = grid(7);
         let (commitment, proof) = prove_opening(&vector, &c).expect("public prove");
-        assert!(proof.as_bytes().len() <= MAX_NTP05_PROOF_BYTES);
+        assert!(proof.as_bytes().starts_with(NTP05_PROOF_WIRE_MAGIC));
+        assert!(proof.as_bytes().len() < MAX_NTP05_PROOF_BYTES / 2);
         verify_opening(&commitment, &c, &proof).expect("public verify");
         let cfg = opening_config_seeded(7);
         verify_with_config(&cfg, commitment, &c, proof.as_bytes()).expect("verify seeded");
+
+        let mut decoder =
+            flate2::read::DeflateDecoder::new(&proof.as_bytes()[NTP05_PROOF_WIRE_MAGIC.len()..]);
+        let mut legacy_json = Vec::new();
+        decoder.read_to_end(&mut legacy_json).expect("inflate proof");
+        assert!(legacy_json.starts_with(b"{"));
+        verify_with_config(&cfg, commitment, &c, &legacy_json)
+            .expect("legacy raw JSON proof remains accepted");
+
+        let mut bomb_encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        bomb_encoder
+            .write_all(&vec![b'x'; MAX_NTP05_DECODED_PROOF_BYTES + 1])
+            .unwrap();
+        let mut bomb = NTP05_PROOF_WIRE_MAGIC.to_vec();
+        bomb.extend_from_slice(&bomb_encoder.finish().unwrap());
+        assert!(verify_with_config(&cfg, commitment, &c, &bomb)
+            .unwrap_err()
+            .contains("decoded v0.5 proof exceeds"));
 
         let mut wrong = commitment;
         wrong[0] ^= 1;
@@ -1641,8 +1707,9 @@ mod tests {
         );
         let (proved_commitment, proof) = prove_opening(&vector, &c).expect("conformance prove");
         assert_eq!(proved_commitment, commitment);
+        assert!(proof.as_bytes().starts_with(NTP05_PROOF_WIRE_MAGIC));
+        assert!(proof.as_bytes().len() < MAX_NTP05_PROOF_BYTES / 2);
         verify_opening(&commitment, &c, &proof).expect("conformance proof verifies");
-        assert!(proof.as_bytes().len() <= MAX_NTP05_PROOF_BYTES);
     }
 
     fn frame_sessions() -> (Ntp04Session, Ntp04Session) {
