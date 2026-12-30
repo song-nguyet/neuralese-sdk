@@ -15,6 +15,7 @@ use neuralese_sdk_core::ntp_v02::{
 };
 use neuralese_sdk_core::ntp_v03::{ntp03_pack_frame, ntp03_verify_and_unpack, DEFAULT_NTP03_IKM32, DEFAULT_NTP03_KEY_ID};
 use neuralese_sdk_core::ntp_v04::{Ntp04Session, Role};
+use neuralese_sdk_core::ntp_v05::{NTP05_COORD_UNIT, MAX_NTP05_PROOF_BYTES};
 use neuralese_sdk_core::safetensors_runner::SafeTensorsFile;
 use neuralese_sdk_core::x25519::{x25519_diffie_hellman, x25519_public_key};
 
@@ -240,6 +241,48 @@ fn run_ntp04_bench() -> Result<(), String> {
     Ok(())
 }
 
+fn run_ntp05_bench() -> Result<(), String> {
+    let a_priv_v = neuralese_sdk_core::ntp2_protocol::hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")?;
+    let b_priv_v = neuralese_sdk_core::ntp2_protocol::hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")?;
+    let mut ap = [0u8; 32]; ap.copy_from_slice(&a_priv_v);
+    let mut bp = [0u8; 32]; bp.copy_from_slice(&b_priv_v);
+    let a_pub = x25519_public_key(&ap);
+    let b_pub = x25519_public_key(&bp);
+    let (mut cli, tr_c) = Ntp04Session::from_handshake(Role::Client, &ap, &b_pub, &[0x11u8; 32], &[0x22u8; 32], DEFAULT_BASIS_DESCRIPTOR, b"NTPv0.5-Bench-PSK")?;
+    let (mut srv, tr_s) = Ntp04Session::from_handshake(Role::Server, &bp, &a_pub, &[0x11u8; 32], &[0x22u8; 32], DEFAULT_BASIS_DESCRIPTOR, b"NTPv0.5-Bench-PSK")?;
+    Ntp04Session::verify_peer_confirm(&tr_c.s_confirm, &tr_s.s_confirm)?;
+    Ntp04Session::verify_peer_confirm(&tr_s.c_confirm, &tr_c.c_confirm)?;
+    let vector: [f64; 64] = core::array::from_fn(|i| (i as f64 - 32.0) * 1024.0 * NTP05_COORD_UNIT);
+    let t0 = Instant::now();
+    let frame = cli.pack_v05(&vector)?;
+    let pack_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let proof_len = u32::from_le_bytes([frame[60], frame[61], frame[62], frame[63]]) as usize;
+    let mut tampered = frame.clone();
+    tampered[28] ^= 1;
+    let tamper_rejected = srv.verify_v05(&tampered).is_err();
+    let t1 = Instant::now();
+    let unp = srv.verify_v05(&frame)?;
+    let verify_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let replay_rejected = srv.verify_v05(&frame).is_err();
+    let mut commitment_bytes = [0u8; 32];
+    for (i, word) in unp.commitment.iter().enumerate() {
+        commitment_bytes[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+    }
+    println!(
+        "{{\n  \"protocol\": \"NTP Frame v0.5 (wire 0x06, Poseidon2 hiding-FRI N5B1 proof)\",\n  \"session_id\": {},\n  \"proof_bytes\": {},\n  \"ntp05_wire_bytes\": {},\n  \"proof_cap_bytes\": {},\n  \"prove_and_seal_ms\": {:.3},\n  \"verify_and_unpack_ms\": {:.3},\n  \"tamper_rejected\": {},\n  \"replay_rejected\": {},\n  \"commitment_hex\": \"{}\"\n}}",
+        tr_c.session_id,
+        proof_len,
+        frame.len(),
+        MAX_NTP05_PROOF_BYTES,
+        pack_ms,
+        verify_ms,
+        tamper_rejected,
+        replay_rejected,
+        hex_encode(&commitment_bytes)
+    );
+    Ok(())
+}
+
 fn run_verify_all(out_dir: PathBuf) -> Result<(), String> {
     let t0 = Instant::now();
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
@@ -358,6 +401,7 @@ fn main() {
         "ntp03-bench" => run_ntp03_bench(),
         "x25519-test" => run_x25519_test(),
         "ntp04-bench" => run_ntp04_bench(),
+        "ntp05-bench" => run_ntp05_bench(),
         "serve-proxy" => {
             let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:17890");
             serve_firewall_proxy(addr)

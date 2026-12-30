@@ -80,6 +80,7 @@ Versions v0.1–v0.4 keep 52/76-byte fixed frames and are implemented in both Ru
 ./neuralese-cli ntp03-bench
 ./neuralese-cli x25519-test
 ./neuralese-cli ntp04-bench
+./neuralese-cli ntp05-bench
 python3 tests/test_ntp04_x25519_conformance.py
 
 # 3. Execute real HuggingFace .safetensors (F32 / BF16) Gated-SiLU Neuralese Bridges in pure zero-dep Rust
