@@ -1,0 +1,1765 @@
+// NTP v0.5 (wire `0x06`) proof backend, canonical coordinate encoding, and sponge circuit
+// (Tasks 1-3).
+//
+// Backend decision: Plonky3 `0.8.0` (MIT OR Apache-2.0) via `p3-uni-stark` (univariate STARK),
+// `p3-fri::HidingFriPcs` (hiding FRI PCS, `ZK == true`) and `p3-merkle-tree::MerkleTreeHidingMmcs`
+// (salted Merkle commitments). `0.9.0-rc.2` is a release candidate and is not used.
+//
+// Rejected backends:
+// - Winterfell: README states proofs are succinct but *not* perfect zero-knowledge.
+// - OpenZKP / `zkp-stark`: README states no perfect zero-knowledge.
+// - RISC Zero zkVM: audited production path but a zkVM toolchain, not a circuit library, and its
+//   docs stop short of a mathematical zero-knowledge argument.
+//
+// Measured on `aarch64-linux-android` (Termux, Rust 1.100.0): the minimal gate circuit
+// (2 columns x 256 rows, 32 queries, 10-bit query grinding, 4 random codewords) proves in about
+// 2.7 s, verifies in about 0.26 s, and serializes to about 131.7 kB as JSON (`serde_json`).
+
+use p3_baby_bear::BabyBear;
+use p3_field::{PrimeCharacteristicRing, PrimeField32};
+use p3_symmetric::Permutation;
+
+/// Wire version for NTP v0.5 frames (`0x06`). NTP v0.4 stays at `0x05`.
+pub const NTP05_WIRE_VERSION: u8 = 0x06;
+
+/// Minimum number of random codewords to mask an extension-field batching challenge in
+/// Plonky3 0.8.0 hiding FRI (`HidingFriPcs::check_hiding_budget`, challenge dimension 4).
+pub const GATE_NUM_RANDOM_CODEWORDS: usize = 4;
+
+/// Upper bound on a length-prefixed v0.5 proof, enforced before decoding or allocating.
+pub const MAX_NTP05_PROOF_BYTES: usize = 256 * 1024;
+
+/// Scale of the canonical fixed-point coordinate grid.
+///
+/// Each coordinate is `round(x * 2^28)` for `|x| <= 4`, giving an `i32` well inside the range, so
+/// every value on the grid has one encoding and every other finite value is rejected (never
+/// rounded).
+pub const NTP05_COORD_SCALE_BITS: u32 = 28;
+/// Canonical quantization unit, `2^-28`.
+pub const NTP05_COORD_UNIT: f64 = 1.0 / ((1u64 << NTP05_COORD_SCALE_BITS) as f64);
+/// Largest accepted `|coordinate|`.
+pub const NTP05_COORD_MAX: f64 = 4.0;
+
+/// Domain separation label absorbed before the frame context.
+pub const NTP05_COMMIT_DOMAIN: &[u8] = b"NTPv0.5-Poseidon2-Commit-v1";
+
+/// Number of fixed field elements absorbed before the coordinate limbs:
+/// `len(domain) || domain || 4 context fields * 4 15-bit limbs`.
+pub const NTP05_HEADER_LEN: usize = 1 + NTP05_COMMIT_DOMAIN.len() + 16;
+
+/// Number of sponge permutations in a v0.5 commitment.
+///
+/// The absorption schedule is circuit-aligned: two full 15-lane header blocks, one block with
+/// the remaining 14 header lanes, one block carrying coordinate 0, and 21 blocks each carrying
+/// three coordinates (12 limbs) in lanes 0..12 with lanes 12..15 zero. The same schedule is used
+/// by the AIR.
+pub const NTP05_SPONGE_BLOCKS: usize = 25;
+
+/// Width of the Poseidon2 state.
+pub const NTP05_POSEIDON2_WIDTH: usize = 16;
+
+/// Number of coordinates committed by one v0.5 packet.
+pub const NTP05_COORDS: usize = 64;
+
+/// Public frame context bound into the commitment and proof statement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ntp05Context {
+    pub session_id: u16,
+    pub basis_id: u64,
+    pub epoch: u16,
+    pub seq: u64,
+}
+
+/// A Poseidon2 digest over `BabyBear` (8 field elements, 256-bit cap).
+pub type Commitment = [u32; 8];
+
+/// Explicitly pinned Poseidon2 permutation; nothing else would produce the same commitment.
+fn commitment_perm() -> p3_baby_bear::Poseidon2BabyBear<NTP05_POSEIDON2_WIDTH> {
+    p3_baby_bear::default_babybear_poseidon2_16()
+}
+
+/// Canonical fixed-point encoding, or `None` for non-finite, out-of-range, or off-grid values.
+pub fn canonical_coordinate(x: f64) -> Option<u32> {
+    if !x.is_finite() || x.abs() > NTP05_COORD_MAX {
+        return None;
+    }
+    let scaled = x * ((1u64 << NTP05_COORD_SCALE_BITS) as f64);
+    let rounded = scaled.round();
+    if (scaled - rounded).abs() > 1e-9 {
+        return None;
+    }
+    Some(rounded as i32 as u32)
+}
+
+/// Canonical encoding back to `f64`.
+pub fn coordinate_to_f64(word: u32) -> f64 {
+    (word as i32) as f64 * NTP05_COORD_UNIT
+}
+
+/// Four signed little-endian limbs of a canonical coordinate.
+pub fn coordinate_limbs(word: u32) -> [i8; 4] {
+    let bytes = word.to_le_bytes();
+    [bytes[0] as i8, bytes[1] as i8, bytes[2] as i8, bytes[3] as i8]
+}
+
+/// `BabyBear` element for a signed limb (negative limbs are entered as `p - |limb|`).
+pub fn limb_field(limb: i8) -> BabyBear {
+    if limb >= 0 {
+        BabyBear::new(limb as u32)
+    } else {
+        -BabyBear::new(limb.unsigned_abs() as u32)
+    }
+}
+
+/// First 46 field elements of a v0.5 commitment: `len(domain) || domain || context limbs`.
+pub fn ntp05_header(context: &Ntp05Context) -> [BabyBear; NTP05_HEADER_LEN] {
+    let mut header = [BabyBear::default(); NTP05_HEADER_LEN];
+    header[0] = BabyBear::new(NTP05_COMMIT_DOMAIN.len() as u32);
+    for (slot, &byte) in header[1..1 + NTP05_COMMIT_DOMAIN.len()]
+        .iter_mut()
+        .zip(NTP05_COMMIT_DOMAIN)
+    {
+        *slot = BabyBear::new(byte as u32);
+    }
+    let mut offset = 1 + NTP05_COMMIT_DOMAIN.len();
+    for integer in [
+        context.session_id as u64,
+        context.basis_id,
+        context.epoch as u64,
+        context.seq,
+    ] {
+        for limb in 0..4 {
+            header[offset] = BabyBear::new(((integer >> (15 * limb)) & 0x7FFF) as u32);
+            offset += 1;
+        }
+    }
+    header
+}
+
+/// Flat list of all field elements absorbed by a v0.5 commitment, in order:
+/// `header(46) || 64 * 4 signed byte limbs`.
+pub fn ntp05_prefixes(
+    words: &[u32; NTP05_COORDS],
+    context: &Ntp05Context,
+) -> Vec<BabyBear> {
+    let mut prefixes: Vec<BabyBear> = ntp05_header(context).to_vec();
+    for word in words {
+        for limb in coordinate_limbs(*word) {
+            prefixes.push(limb_field(limb));
+        }
+    }
+    prefixes
+}
+
+/// Fixed 25 x 15 absorption schedule used by both the commitment and the proof circuit.
+pub fn ntp05_absorb_blocks(
+    words: &[u32; NTP05_COORDS],
+    context: &Ntp05Context,
+) -> [[BabyBear; NTP05_POSEIDON2_WIDTH - 1]; NTP05_SPONGE_BLOCKS] {
+    let header = ntp05_header(context);
+    let mut blocks = [[BabyBear::default(); NTP05_POSEIDON2_WIDTH - 1]; NTP05_SPONGE_BLOCKS];
+    for lane in 0..15 {
+        blocks[0][lane] = header[lane];
+        blocks[1][lane] = header[15 + lane];
+    }
+    for lane in 30..NTP05_HEADER_LEN {
+        blocks[2][lane - 30] = header[lane];
+    }
+    for (limb, value) in coordinate_limbs(words[0]).into_iter().enumerate() {
+        blocks[3][limb] = limb_field(value);
+    }
+    for index in 0..21 {
+        let block = 4 + index;
+        for coordinate in 0..3 {
+            let word = words[1 + index * 3 + coordinate];
+            for (limb, value) in coordinate_limbs(word).into_iter().enumerate() {
+                blocks[block][coordinate * 4 + limb] = limb_field(value);
+            }
+        }
+    }
+    blocks
+}
+
+/// Canonical words for a vector, or a description of the first off-grid coordinate.
+pub fn canonical_words(vector: &[f64; NTP05_COORDS]) -> Result<[u32; NTP05_COORDS], String> {
+    let mut words = [0u32; NTP05_COORDS];
+    for (index, &value) in vector.iter().enumerate() {
+        match canonical_coordinate(value) {
+            Some(word) => words[index] = word,
+            None => {
+                return Err(format!(
+                    "coordinate {index} is off the canonical 2^-{NTP05_COORD_SCALE_BITS} grid in [{}, {}]: {value:?}",
+                    -NTP05_COORD_MAX,
+                    NTP05_COORD_MAX
+                ));
+            }
+        }
+    }
+    Ok(words)
+}
+
+/// Domain-separated Poseidon2 sponge squeeze over the fixed absorption schedule.
+fn squeeze(blocks: &[[BabyBear; NTP05_POSEIDON2_WIDTH - 1]; NTP05_SPONGE_BLOCKS]) -> Commitment {
+    let perm = commitment_perm();
+    let mut state = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+    for block in blocks {
+        for (slot, value) in state[..NTP05_POSEIDON2_WIDTH - 1].iter_mut().zip(block) {
+            *slot += *value;
+        }
+        state = perm.permute(state);
+    }
+    let mut out = [0u32; 8];
+    for (slot, value) in out.iter_mut().zip(state.iter()) {
+        *slot = value.as_canonical_u32();
+    }
+    out
+}
+
+/// Domain-separated Poseidon2 commitment over `domain || context || 64 * 4 limbs`.
+pub fn ntp05_commitment(
+    vector: &[f64; NTP05_COORDS],
+    context: &Ntp05Context,
+) -> Result<Commitment, String> {
+    let words = canonical_words(vector)?;
+    Ok(squeeze(&ntp05_absorb_blocks(&words, context)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Poseidon2 sponge transcript (Task 3)
+// ---------------------------------------------------------------------------------------------
+
+/// One evaluation of Poseidon2: the state entering the permutation, and the state leaving it.
+#[derive(Debug, Clone)]
+pub struct Poseidon2Step {
+    pub before: [BabyBear; NTP05_POSEIDON2_WIDTH],
+    pub after: [BabyBear; NTP05_POSEIDON2_WIDTH],
+}
+
+/// Full sponge transcript: folded input states and the permutation outputs that define the
+/// commitment.
+#[derive(Debug, Clone)]
+pub struct SpongeTranscript {
+    pub inputs: Vec<[BabyBear; NTP05_POSEIDON2_WIDTH]>,
+    pub outputs: Vec<[BabyBear; NTP05_POSEIDON2_WIDTH]>,
+    pub commitment: Commitment,
+}
+
+/// Recompute the sponge transcript for a vector and context.
+///
+/// Every step is checked against Plonky3's own permutation, so the caller cannot end up with a
+/// transcript the library would not produce.
+pub fn sponge_transcript(
+    vector: &[f64; NTP05_COORDS],
+    context: &Ntp05Context,
+) -> Result<SpongeTranscript, String> {
+    let words = canonical_words(vector)?;
+    let blocks = ntp05_absorb_blocks(&words, context);
+    let perm = commitment_perm();
+    let mut state = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    for block in blocks {
+        for (slot, value) in state[..NTP05_POSEIDON2_WIDTH - 1].iter_mut().zip(block) {
+            *slot += value;
+        }
+        let after = perm.permute(state);
+        inputs.push(state);
+        outputs.push(after);
+        state = after;
+    }
+    let mut commitment = [0u32; 8];
+    for (slot, value) in commitment.iter_mut().zip(state.iter()) {
+        *slot = value.as_canonical_u32();
+    }
+    Ok(SpongeTranscript {
+        inputs,
+        outputs,
+        commitment,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Poseidon2 round trace (Task 3)
+// ---------------------------------------------------------------------------------------------
+
+/// Width of a Poseidon2 state and the external round count per half.
+pub const NTP05_ROUNDS_EXTERNAL: usize = 4;
+/// Internal (partial-round) count for BabyBear width 16.
+pub const NTP05_ROUNDS_INTERNAL: usize = 13;
+/// Total rounds per permutation.
+pub const NTP05_ROUNDS_PERM: usize = 2 * NTP05_ROUNDS_EXTERNAL + NTP05_ROUNDS_INTERNAL;
+/// S-box degree (`x^7`).
+pub const NTP05_SBOX_DEGREE: u64 = 7;
+
+/// One round of a Poseidon2 permutation as the AIR will constrain it.
+///
+/// `input` is the state entering the round (after the previous linear layer / absorption),
+/// `after_sbox` is `sbox(input[i] + rc)` for each element the round touches, and `output` is the
+/// state after the round's linear layer. External rounds touch all 16 elements; internal rounds
+/// touch element 0 only, and `after_sbox` holds 16 zeros elsewhere.
+#[derive(Debug, Clone)]
+pub struct Poseidon2Round {
+    pub input: [BabyBear; NTP05_POSEIDON2_WIDTH],
+    pub after_sbox: [BabyBear; NTP05_POSEIDON2_WIDTH],
+    pub output: [BabyBear; NTP05_POSEIDON2_WIDTH],
+}
+
+/// All rounds of one permutation, in execution order (4 external, 13 internal, 4 external),
+/// with the state fed into the permutation and the state it produces.
+#[derive(Debug, Clone)]
+pub struct Poseidon2Rounds {
+    pub input: [BabyBear; NTP05_POSEIDON2_WIDTH],
+    pub rounds: Vec<Poseidon2Round>,
+    pub output: [BabyBear; NTP05_POSEIDON2_WIDTH],
+}
+
+fn sbox_value(x: BabyBear) -> BabyBear {
+    use p3_field::PrimeCharacteristicRing;
+    let x2 = x.square();
+    let x3 = x2 * x;
+    let x6 = x3.square();
+    x6 * x
+}
+
+fn external_linear(state: &mut [BabyBear; NTP05_POSEIDON2_WIDTH]) {
+    use p3_baby_bear::GenericPoseidon2LinearLayersBabyBear as Layers;
+    use p3_poseidon2::GenericPoseidon2LinearLayers;
+    Layers::external_linear_layer(state);
+}
+
+fn internal_linear(state: &mut [BabyBear; NTP05_POSEIDON2_WIDTH]) {
+    use p3_baby_bear::GenericPoseidon2LinearLayersBabyBear as Layers;
+    use p3_poseidon2::GenericPoseidon2LinearLayers;
+    Layers::internal_linear_layer(state);
+}
+
+fn run_external_rounds(
+    state: &mut [BabyBear; NTP05_POSEIDON2_WIDTH],
+    constants: &[[BabyBear; NTP05_POSEIDON2_WIDTH]; NTP05_ROUNDS_EXTERNAL],
+    pre_linear_first: bool,
+    rounds: &mut Vec<Poseidon2Round>,
+) {
+    for (round_index, rc) in constants.iter().enumerate() {
+        let input = *state;
+        let mut after_sbox = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+        if pre_linear_first && round_index == 0 {
+            // Poseidon2's first initial-external layer applies the external linear map before
+            // the first round constant and S-box. Keep the round's recorded input equal to the
+            // permutation input so the sponge absorption links directly to it.
+            let mut pre = *state;
+            external_linear(&mut pre);
+            for index in 0..NTP05_POSEIDON2_WIDTH {
+                after_sbox[index] = sbox_value(pre[index] + rc[index]);
+            }
+        } else {
+            for index in 0..NTP05_POSEIDON2_WIDTH {
+                after_sbox[index] = sbox_value(state[index] + rc[index]);
+            }
+        }
+        *state = after_sbox;
+        external_linear(state);
+        rounds.push(Poseidon2Round {
+            input,
+            after_sbox,
+            output: *state,
+        });
+    }
+}
+
+fn run_internal_rounds(
+    state: &mut [BabyBear; NTP05_POSEIDON2_WIDTH],
+    rounds: &mut Vec<Poseidon2Round>,
+) {
+    for rc in p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_INTERNAL.iter() {
+        let input = *state;
+        let mut after_sbox = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+        after_sbox[0] = sbox_value(state[0] + *rc);
+        state[0] = after_sbox[0];
+        internal_linear(state);
+        rounds.push(Poseidon2Round {
+            input,
+            after_sbox,
+            output: *state,
+        });
+    }
+}
+
+/// Compute one Poseidon2 permutation together with every round's input, S-box outputs and output.
+///
+/// The final state must equal `default_babybear_poseidon2_16().permute(input)`; that is asserted
+/// by `rounds_match_native_permutation` and is the contract the AIR will enforce.
+pub fn poseidon2_rounds(input: [BabyBear; NTP05_POSEIDON2_WIDTH]) -> Poseidon2Rounds {
+    let mut state = input;
+    let mut rounds = Vec::with_capacity(NTP05_ROUNDS_PERM);
+    run_external_rounds(
+        &mut state,
+        &p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL,
+        true,
+        &mut rounds,
+    );
+    run_internal_rounds(&mut state, &mut rounds);
+    run_external_rounds(
+        &mut state,
+        &p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_EXTERNAL_FINAL,
+        false,
+        &mut rounds,
+    );
+    Poseidon2Rounds {
+        input,
+        rounds,
+        output: state,
+    }
+}
+
+/// Every permutation of a v0.5 commitment, with all rounds, in sponge order.
+pub fn commitment_rounds(
+    vector: &[f64; NTP05_COORDS],
+    context: &Ntp05Context,
+) -> Result<Vec<Poseidon2Rounds>, String> {
+    let transcript = sponge_transcript(vector, context)?;
+    Ok(transcript.inputs.iter().map(|state| poseidon2_rounds(*state)).collect())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Opening AIR and proving adapter (Task 3)
+
+type Val = BabyBear;
+// ---------------------------------------------------------------------------------------------
+
+use std::borrow::Cow;
+
+use p3_air::{Air, AirBuilder, BaseAir, WindowAccess};
+use p3_challenger::{HashChallenger, SerializingChallenger32};
+use p3_commit::ExtensionMmcs;
+use p3_field::extension::BinomialExtensionField;
+use p3_fri::{FriParameters, HidingFriPcs};
+use p3_keccak::{Keccak256Hash, KeccakF};
+use p3_matrix::dense::RowMajorMatrix;
+use p3_merkle_tree::MerkleTreeHidingMmcs;
+use p3_symmetric::{CompressionFunctionFromHasher, PaddingFreeSponge, SerializingHasher};
+use p3_uni_stark::{verify, StarkConfig};
+use rand::rngs::StdRng;
+#[cfg(test)]
+use rand::SeedableRng;
+
+const OPENING_BLOCK_ROWS: usize = 32;
+const OPENING_TRACE_BLOCKS: usize = 32;
+const OPENING_ACTIVE_BLOCKS: usize = 25;
+const OPENING_TRACE_HEIGHT: usize = OPENING_TRACE_BLOCKS * OPENING_BLOCK_ROWS;
+const OPENING_ROUNDS: usize = NTP05_ROUNDS_PERM;
+
+const COL_STATE_IN: usize = 0;
+const COL_SBOX1: usize = COL_STATE_IN + NTP05_POSEIDON2_WIDTH;
+const COL_SBOX2: usize = COL_SBOX1 + NTP05_POSEIDON2_WIDTH;
+const COL_SBOX3: usize = COL_SBOX2 + NTP05_POSEIDON2_WIDTH;
+const COL_SBOX4: usize = COL_SBOX3 + NTP05_POSEIDON2_WIDTH;
+const COL_ABSORB: usize = COL_SBOX4 + NTP05_POSEIDON2_WIDTH;
+const COL_BITS: usize = COL_ABSORB + (NTP05_POSEIDON2_WIDTH - 1);
+const COL_NEED: usize = COL_BITS + 3 * 32;
+const OPENING_TRACE_WIDTH: usize = COL_NEED + 3;
+
+const SEL_ROUND_BASE: usize = 0;
+const SEL_INIT_LINEAR: usize = SEL_ROUND_BASE + OPENING_ROUNDS;
+const SEL_IDLE: usize = SEL_INIT_LINEAR + 1;
+const SEL_BLOCK_END: usize = SEL_IDLE + 1;
+const SEL_BLOCK0_START: usize = SEL_BLOCK_END + 1;
+const SEL_BLOCK1_START: usize = SEL_BLOCK0_START + 1;
+const SEL_BLOCK2_START: usize = SEL_BLOCK1_START + 1;
+const SEL_BLOCK3_START: usize = SEL_BLOCK2_START + 1;
+const SEL_COORD_START: usize = SEL_BLOCK3_START + 1;
+const SEL_PAD_START: usize = SEL_COORD_START + 1;
+const OPENING_PERIODIC_COLUMNS: usize = SEL_PAD_START + 1;
+
+const EXTERNAL_POSEIDON_ROUNDS: [usize; 8] = [0, 1, 2, 3, 17, 18, 19, 20];
+
+fn round_rc(round: usize, lane: usize) -> BabyBear {
+    match round {
+        0..=3 => p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_EXTERNAL_INITIAL[round][lane],
+        4..=16 => {
+            if lane == 0 {
+                p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_INTERNAL[round - 4]
+            } else {
+                BabyBear::new(0)
+            }
+        }
+        17..=20 => p3_baby_bear::BABYBEAR_POSEIDON2_RC_16_EXTERNAL_FINAL[round - 17][lane],
+        _ => unreachable!("Poseidon2 round out of range"),
+    }
+}
+
+fn internal_v() -> [BabyBear; NTP05_POSEIDON2_WIDTH] {
+    use p3_field::Field;
+    let one = BabyBear::new(1);
+    let inv_two = one * BabyBear::new(2).inverse();
+    let inv_four = one * BabyBear::new(4).inverse();
+    let inv_eight = one * BabyBear::new(8).inverse();
+    let inv_sixteen = one * BabyBear::new(16).inverse();
+    let inv_two8 = one.div_2exp_u64(8);
+    let inv_two27 = one.div_2exp_u64(27);
+    [
+        -BabyBear::new(2),
+        BabyBear::new(1),
+        BabyBear::new(2),
+        inv_two,
+        BabyBear::new(3),
+        BabyBear::new(4),
+        -inv_two,
+        -BabyBear::new(3),
+        -BabyBear::new(4),
+        inv_two8,
+        inv_four,
+        inv_eight,
+        inv_two27,
+        -inv_two8,
+        -inv_sixteen,
+        -inv_two27,
+    ]
+}
+
+fn external_linear_expr<AB: AirBuilder<F = Val>>(
+    state: &[AB::Expr; NTP05_POSEIDON2_WIDTH],
+) -> [AB::Expr; NTP05_POSEIDON2_WIDTH] {
+    let mut y: [AB::Expr; NTP05_POSEIDON2_WIDTH] = state.clone();
+    let two = Val::new(2);
+    for chunk in 0..4 {
+        let i = chunk * 4;
+        let (x0, x1, x2, x3) = (
+            state[i].clone(),
+            state[i + 1].clone(),
+            state[i + 2].clone(),
+            state[i + 3].clone(),
+        );
+        let t01 = x0.clone() + x1.clone();
+        let t23 = x2.clone() + x3.clone();
+        let t0123 = t01.clone() + t23.clone();
+        let t01123 = t0123.clone() + x1.clone();
+        let t01233 = t0123 + x3.clone();
+        y[i + 3] = t01233.clone() + x0 * two;
+        y[i + 1] = t01123.clone() + x2 * two;
+        y[i] = t01123 + t01;
+        y[i + 2] = t01233 + t23;
+    }
+    let sums: [AB::Expr; 4] = core::array::from_fn(|k| {
+        let mut sum = y[k].clone();
+        for j in (4..NTP05_POSEIDON2_WIDTH).step_by(4) {
+            sum = sum + y[j + k].clone();
+        }
+        sum
+    });
+    for i in 0..NTP05_POSEIDON2_WIDTH {
+        y[i] = y[i].clone() + sums[i % 4].clone();
+    }
+    y
+}
+
+fn internal_linear_expr<AB: AirBuilder<F = Val>>(
+    state_in: &[AB::Expr; NTP05_POSEIDON2_WIDTH],
+    sbox_zero: AB::Expr,
+) -> [AB::Expr; NTP05_POSEIDON2_WIDTH] {
+    let mut part_sum = AB::Expr::from(Val::ZERO);
+    for value in state_in.iter().skip(1) {
+        part_sum = part_sum + value.clone();
+    }
+    let full_sum = part_sum.clone() + sbox_zero.clone();
+    let mut out: [AB::Expr; NTP05_POSEIDON2_WIDTH] =
+        core::array::from_fn(|_| AB::Expr::from(Val::ZERO));
+    out[0] = part_sum - sbox_zero;
+    let diag = internal_v();
+    for i in 1..NTP05_POSEIDON2_WIDTH {
+        out[i] = full_sum.clone() + state_in[i].clone() * diag[i];
+    }
+    out
+}
+
+fn limb_expr_from_bits<AB: AirBuilder<F = Val>>(
+    bits: &[AB::Expr],
+    slot: usize,
+    limb: usize,
+) -> AB::Expr {
+    let base = slot * 32 + limb * 8;
+    let mut value = AB::Expr::from(Val::ZERO);
+    for bit in 0..7 {
+        value = value + bits[base + bit].clone() * Val::new(1u32 << bit);
+    }
+    value + bits[base + 7].clone() * (-Val::new(128))
+}
+
+fn assert_all_coordinate_bits<AB: AirBuilder<F = Val>>(
+    builder: &mut AB,
+    bits: &[AB::Expr],
+    need: &[AB::Expr; 3],
+) {
+    for slot in 0..3 {
+        let base = slot * 32;
+        for bit in 0..32 {
+            builder.assert_bool(bits[base + bit].clone());
+        }
+        let b30 = bits[base + 30].clone();
+        let b31 = bits[base + 31].clone();
+        builder.assert_zero(b31.clone() * (AB::Expr::ONE - b30.clone()));
+        let need_expr = (AB::Expr::ONE - b31) * b30;
+        builder.assert_eq(need[slot].clone(), need_expr);
+        let mut lower_sum = AB::Expr::from(Val::ZERO);
+        for bit in 0..30 {
+            lower_sum = lower_sum + bits[base + bit].clone();
+        }
+        builder.assert_zero(need[slot].clone() * lower_sum);
+    }
+}
+
+#[derive(Clone)]
+struct OpeningAir {
+    commitment: [Val; 8],
+    header: [Val; NTP05_HEADER_LEN],
+}
+
+impl OpeningAir {
+    fn new(commitment: Commitment, context: &Ntp05Context) -> Self {
+        Self {
+            commitment: core::array::from_fn(|i| Val::new(commitment[i])),
+            header: ntp05_header(context),
+        }
+    }
+}
+
+impl BaseAir<Val> for OpeningAir {
+    fn width(&self) -> usize {
+        OPENING_TRACE_WIDTH
+    }
+
+    fn num_periodic_columns(&self) -> usize {
+        OPENING_PERIODIC_COLUMNS
+    }
+
+    fn periodic_columns(&self) -> Cow<'_, [Vec<Val>]> {
+        let mut columns = vec![vec![Val::ZERO; OPENING_TRACE_HEIGHT]; OPENING_PERIODIC_COLUMNS];
+        for row in 0..OPENING_TRACE_HEIGHT {
+            let block = row / OPENING_BLOCK_ROWS;
+            let round = row % OPENING_BLOCK_ROWS;
+            if block < OPENING_ACTIVE_BLOCKS {
+                if round == 0 {
+                    columns[SEL_INIT_LINEAR][row] = Val::ONE;
+                } else if round <= OPENING_ROUNDS {
+                    columns[SEL_ROUND_BASE + round - 1][row] = Val::ONE;
+                } else if round != OPENING_BLOCK_ROWS - 1 {
+                    columns[SEL_IDLE][row] = Val::ONE;
+                }
+            } else if round != OPENING_BLOCK_ROWS - 1 {
+                columns[SEL_IDLE][row] = Val::ONE;
+            }
+            if round == OPENING_BLOCK_ROWS - 1 {
+                columns[SEL_BLOCK_END][row] = Val::ONE;
+            }
+            if round == 0 {
+                match block {
+                    0 => columns[SEL_BLOCK0_START][row] = Val::ONE,
+                    1 => columns[SEL_BLOCK1_START][row] = Val::ONE,
+                    2 => columns[SEL_BLOCK2_START][row] = Val::ONE,
+                    3 => columns[SEL_BLOCK3_START][row] = Val::ONE,
+                    4..=24 => columns[SEL_COORD_START][row] = Val::ONE,
+                    _ => columns[SEL_PAD_START][row] = Val::ONE,
+                }
+            }
+        }
+        Cow::Owned(columns)
+    }
+}
+
+impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
+    fn eval(&self, builder: &mut AB) {
+        let periodic = builder.periodic_values();
+        let p: [AB::Expr; OPENING_PERIODIC_COLUMNS] =
+            core::array::from_fn(|i| periodic[i].into());
+
+        let (x, s1, s2, s3, s4, absorb, bits, need, next_x, next_absorb) = {
+            let main = builder.main();
+            let current = main.current_slice();
+            let next = main.next_slice();
+            (
+                core::array::from_fn::<AB::Expr, NTP05_POSEIDON2_WIDTH, _>(|i| {
+                    current[COL_STATE_IN + i].into()
+                }),
+                core::array::from_fn::<AB::Expr, NTP05_POSEIDON2_WIDTH, _>(|i| {
+                    current[COL_SBOX1 + i].into()
+                }),
+                core::array::from_fn::<AB::Expr, NTP05_POSEIDON2_WIDTH, _>(|i| {
+                    current[COL_SBOX2 + i].into()
+                }),
+                core::array::from_fn::<AB::Expr, NTP05_POSEIDON2_WIDTH, _>(|i| {
+                    current[COL_SBOX3 + i].into()
+                }),
+                core::array::from_fn::<AB::Expr, NTP05_POSEIDON2_WIDTH, _>(|i| {
+                    current[COL_SBOX4 + i].into()
+                }),
+                core::array::from_fn::<AB::Expr, 15, _>(|i| current[COL_ABSORB + i].into()),
+                core::array::from_fn::<AB::Expr, 96, _>(|i| current[COL_BITS + i].into()),
+                core::array::from_fn::<AB::Expr, 3, _>(|i| current[COL_NEED + i].into()),
+                core::array::from_fn::<AB::Expr, NTP05_POSEIDON2_WIDTH, _>(|i| {
+                    next[COL_STATE_IN + i].into()
+                }),
+                core::array::from_fn::<AB::Expr, 15, _>(|i| next[COL_ABSORB + i].into()),
+            )
+        };
+        let zero = AB::Expr::from(Val::ZERO);
+
+        // Degree-2 S-box chain: x2 = u^2, x3 = x2*u, x6 = x3^2, x7 = x6*u.
+        for lane in 0..NTP05_POSEIDON2_WIDTH {
+            let mut rc = zero.clone();
+            for round in 0..OPENING_ROUNDS {
+                rc = rc + p[SEL_ROUND_BASE + round].clone() * round_rc(round, lane);
+            }
+            let input = x[lane].clone() + rc;
+            builder.assert_eq(s1[lane].clone(), input.clone() * input.clone());
+            builder.assert_eq(s2[lane].clone(), s1[lane].clone() * input.clone());
+            builder.assert_eq(s3[lane].clone(), s2[lane].clone() * s2[lane].clone());
+            builder.assert_eq(s4[lane].clone(), s3[lane].clone() * input);
+        }
+
+        // Round output layers gated by the fixed round selector.
+        let mut ext_sel = p[SEL_ROUND_BASE + EXTERNAL_POSEIDON_ROUNDS[0]].clone();
+        for &round in EXTERNAL_POSEIDON_ROUNDS.iter().skip(1) {
+            ext_sel = ext_sel + p[SEL_ROUND_BASE + round].clone();
+        }
+        let mut int_sel = p[SEL_ROUND_BASE + 4].clone();
+        for round in 5..17 {
+            int_sel = int_sel + p[SEL_ROUND_BASE + round].clone();
+        }
+        let out_ext = external_linear_expr::<AB>(&s4);
+        let out_int = internal_linear_expr::<AB>(&x, s4[0].clone());
+        for lane in 0..NTP05_POSEIDON2_WIDTH {
+            builder
+                .when(ext_sel.clone())
+                .assert_eq(out_ext[lane].clone(), next_x[lane].clone());
+            builder
+                .when(int_sel.clone())
+                .assert_eq(out_int[lane].clone(), next_x[lane].clone());
+        }
+
+        // The initial external linear layer occupies its own row before round 0.
+        let pre = external_linear_expr::<AB>(&x);
+        for lane in 0..NTP05_POSEIDON2_WIDTH {
+            builder
+                .when(p[SEL_INIT_LINEAR].clone())
+                .assert_eq(pre[lane].clone(), next_x[lane].clone());
+        }
+
+        // First absorption block starts from the all-zero state.
+        {
+            let mut first = builder.when_first_row();
+            for lane in 0..15 {
+                first.assert_eq(x[lane].clone(), absorb[lane].clone());
+            }
+            first.assert_eq(x[15].clone(), zero.clone());
+        }
+        // Inter-row state chaining and sponge absorption.
+        {
+            let mut transition = builder.when_transition();
+            let block_end = p[SEL_BLOCK_END].clone();
+            let idle = p[SEL_IDLE].clone();
+            for lane in 0..15 {
+                let absorb_diff =
+                    next_x[lane].clone() - x[lane].clone() - next_absorb[lane].clone();
+                transition.assert_zero(block_end.clone() * absorb_diff);
+            }
+            let capacity_diff = next_x[15].clone() - x[15].clone();
+            transition.assert_zero(block_end * capacity_diff);
+            for lane in 0..NTP05_POSEIDON2_WIDTH {
+                let idle_diff = next_x[lane].clone() - x[lane].clone();
+                transition.assert_zero(idle.clone() * idle_diff);
+            }
+        }
+
+        // Absorption contents for fixed header and coordinate limbs.
+        {
+            let mut start = builder.when(p[SEL_BLOCK0_START].clone());
+            for lane in 0..15 {
+                start.assert_eq(absorb[lane].clone(), AB::Expr::from(self.header[lane]));
+            }
+        }
+        {
+            let mut start = builder.when(p[SEL_BLOCK1_START].clone());
+            for lane in 0..15 {
+                start.assert_eq(
+                    absorb[lane].clone(),
+                    AB::Expr::from(self.header[15 + lane]),
+                );
+            }
+        }
+        {
+            let mut start = builder.when(p[SEL_BLOCK2_START].clone());
+            for lane in 0..NTP05_HEADER_LEN - 30 {
+                start.assert_eq(
+                    absorb[lane].clone(),
+                    AB::Expr::from(self.header[30 + lane]),
+                );
+            }
+            start.assert_eq(absorb[14].clone(), zero.clone());
+        }
+        {
+            let mut start = builder.when(p[SEL_BLOCK3_START].clone());
+            for limb in 0..4 {
+                start.assert_eq(
+                    absorb[limb].clone(),
+                    limb_expr_from_bits::<AB>(&bits, 0, limb),
+                );
+            }
+            for lane in 4..15 {
+                start.assert_eq(absorb[lane].clone(), zero.clone());
+            }
+        }
+        {
+            let mut start = builder.when(p[SEL_COORD_START].clone());
+            for slot in 0..3 {
+                for limb in 0..4 {
+                    start.assert_eq(
+                        absorb[4 * slot + limb].clone(),
+                        limb_expr_from_bits::<AB>(&bits, slot, limb),
+                    );
+                }
+            }
+            for lane in 12..15 {
+                start.assert_eq(absorb[lane].clone(), zero.clone());
+            }
+        }
+        {
+            let mut start = builder.when(p[SEL_PAD_START].clone());
+            for lane in 0..15 {
+                start.assert_eq(absorb[lane].clone(), zero.clone());
+            }
+        }
+
+        // Bit canonicality constraints apply on every row; unused bit rows are all zero.
+        assert_all_coordinate_bits::<AB>(builder, &bits, &need);
+
+        {
+            let mut last = builder.when_last_row();
+            for lane in 0..8 {
+                last.assert_eq(x[lane].clone(), AB::Expr::from(self.commitment[lane]));
+            }
+        }
+    }
+}
+
+fn fill_word_bits(trace: &mut [Val], row: usize, slot: usize, word: u32) {
+    let base = row * OPENING_TRACE_WIDTH + COL_BITS + slot * 32;
+    for bit in 0..32 {
+        if ((word >> bit) & 1) == 1 {
+            trace[base + bit] = Val::ONE;
+        }
+    }
+    let b30 = (word >> 30) & 1;
+    let b31 = (word >> 31) & 1;
+    if b30 == 1 && b31 == 0 {
+        trace[row * OPENING_TRACE_WIDTH + COL_NEED + slot] = Val::ONE;
+    }
+}
+
+/// Build the 1024-row trace for an opening proof from canonical coordinate words.
+pub fn opening_trace(
+    words: &[u32; NTP05_COORDS],
+    context: &Ntp05Context,
+) -> RowMajorMatrix<Val> {
+    let blocks = ntp05_absorb_blocks(words, context);
+    let mut trace = vec![Val::ZERO; OPENING_TRACE_HEIGHT * OPENING_TRACE_WIDTH];
+
+    for block in 0..OPENING_ACTIVE_BLOCKS {
+        let row = block * OPENING_BLOCK_ROWS;
+        for lane in 0..15 {
+            trace[row * OPENING_TRACE_WIDTH + COL_ABSORB + lane] = blocks[block][lane];
+        }
+        if block == 3 {
+            fill_word_bits(&mut trace, row, 0, words[0]);
+        } else if block >= 4 {
+            for slot in 0..3 {
+                let coordinate = 1 + (block - 4) * 3 + slot;
+                fill_word_bits(&mut trace, row, slot, words[coordinate]);
+            }
+        }
+    }
+
+    let mut state = [Val::ZERO; NTP05_POSEIDON2_WIDTH];
+    for block in 0..OPENING_ACTIVE_BLOCKS {
+        for lane in 0..15 {
+            state[lane] += blocks[block][lane];
+        }
+        let rounds = poseidon2_rounds(state);
+        let mut pre = state;
+        external_linear(&mut pre);
+
+        let base = block * OPENING_BLOCK_ROWS;
+        // Row 0: permutation input (before the initial external linear layer).
+        for lane in 0..NTP05_POSEIDON2_WIDTH {
+            trace[(base) * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] = state[lane];
+        }
+        // Row 1: state after the initial external linear layer, entering round 0.
+        for lane in 0..NTP05_POSEIDON2_WIDTH {
+            trace[(base + 1) * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] = pre[lane];
+        }
+        // Rows 2..=21: inputs of Poseidon rounds 1..=20.
+        for round in 1..OPENING_ROUNDS {
+            let row = base + 1 + round;
+            for lane in 0..NTP05_POSEIDON2_WIDTH {
+                trace[row * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] =
+                    rounds.rounds[round].input[lane];
+            }
+        }
+        state = rounds.output;
+        for row_offset in OPENING_ROUNDS + 1..OPENING_BLOCK_ROWS {
+            let row = base + row_offset;
+            for lane in 0..NTP05_POSEIDON2_WIDTH {
+                trace[row * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] = state[lane];
+            }
+        }
+    }
+    for block in OPENING_ACTIVE_BLOCKS..OPENING_TRACE_BLOCKS {
+        let base = block * OPENING_BLOCK_ROWS;
+        for row_offset in 0..OPENING_BLOCK_ROWS {
+            let row = base + row_offset;
+            for lane in 0..NTP05_POSEIDON2_WIDTH {
+                trace[row * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] = state[lane];
+            }
+        }
+    }
+
+    // Fill the degree-2 S-box chain on every row from the same input expression as the AIR.
+    for row in 0..OPENING_TRACE_HEIGHT {
+        let block = row / OPENING_BLOCK_ROWS;
+        let round = row % OPENING_BLOCK_ROWS;
+        let poseidon_round = if block < OPENING_ACTIVE_BLOCKS && (1..=OPENING_ROUNDS).contains(&round)
+        {
+            Some(round - 1)
+        } else {
+            None
+        };
+        for lane in 0..NTP05_POSEIDON2_WIDTH {
+            let rc = poseidon_round
+                .map(|r| round_rc(r, lane))
+                .unwrap_or(Val::ZERO);
+            let input = trace[row * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] + rc;
+            let x2 = input * input;
+            let x3 = x2 * input;
+            let x6 = x3 * x3;
+            let x7 = x6 * input;
+            let base = row * OPENING_TRACE_WIDTH;
+            trace[base + COL_SBOX1 + lane] = x2;
+            trace[base + COL_SBOX2 + lane] = x3;
+            trace[base + COL_SBOX3 + lane] = x6;
+            trace[base + COL_SBOX4 + lane] = x7;
+        }
+    }
+    RowMajorMatrix::new(trace, OPENING_TRACE_WIDTH)
+}
+
+type OpeningChallenge = BinomialExtensionField<Val, 4>;
+type OpeningByteHash = Keccak256Hash;
+type OpeningU64Hash = PaddingFreeSponge<KeccakF, 25, 17, 4>;
+type OpeningFieldHash = SerializingHasher<OpeningU64Hash>;
+type OpeningCompress = CompressionFunctionFromHasher<OpeningU64Hash, 2, 4>;
+type OpeningValMmcs = MerkleTreeHidingMmcs<
+    [Val; p3_keccak::VECTOR_LEN],
+    [u64; p3_keccak::VECTOR_LEN],
+    OpeningFieldHash,
+    OpeningCompress,
+    StdRng,
+    2,
+    GATE_NUM_RANDOM_CODEWORDS,
+    4,
+>;
+type OpeningChallengeMmcs = ExtensionMmcs<Val, OpeningChallenge, OpeningValMmcs>;
+type OpeningDft = p3_dft::Radix2Dit<Val>;
+type OpeningPcs =
+    HidingFriPcs<Val, OpeningDft, OpeningValMmcs, OpeningChallengeMmcs, StdRng>;
+type OpeningChallenger =
+    SerializingChallenger32<Val, HashChallenger<u8, OpeningByteHash, 32>>;
+type OpeningConfig = StarkConfig<OpeningPcs, OpeningChallenge, OpeningChallenger>;
+type OpeningProof = p3_uni_stark::Proof<OpeningConfig>;
+
+fn opening_config_with_rngs(val_rng: StdRng, pcs_rng: StdRng) -> OpeningConfig {
+    let u64_hash = OpeningU64Hash::new(KeccakF {});
+    let field_hash = OpeningFieldHash::new(u64_hash);
+    let compress = OpeningCompress::new(u64_hash);
+    let val_mmcs = OpeningValMmcs::new(field_hash, compress, 0, val_rng);
+    let challenge_mmcs = OpeningChallengeMmcs::new(val_mmcs.clone());
+    let fri_params = FriParameters {
+        log_blowup: 2,
+        log_final_poly_len: 0,
+        max_log_arity: 1,
+        num_queries: 25,
+        batch_proof_of_work_bits: 0,
+        commit_proof_of_work_bits: 0,
+        query_proof_of_work_bits: 16,
+        mmcs: challenge_mmcs,
+    };
+    let pcs = OpeningPcs::new(
+        OpeningDft::default(),
+        val_mmcs,
+        fri_params,
+        GATE_NUM_RANDOM_CODEWORDS,
+        pcs_rng,
+    );
+    OpeningConfig::new(pcs, OpeningChallenger::from_hasher(vec![], OpeningByteHash {}))
+}
+
+#[cfg(test)]
+fn opening_config_seeded(seed: u64) -> OpeningConfig {
+    opening_config_with_rngs(
+        StdRng::seed_from_u64(seed),
+        StdRng::seed_from_u64(seed.wrapping_add(1)),
+    )
+}
+
+fn opening_config() -> Result<OpeningConfig, String> {
+    let val_rng = rand::make_rng::<StdRng>();
+    let pcs_rng = rand::make_rng::<StdRng>();
+    Ok(opening_config_with_rngs(val_rng, pcs_rng))
+}
+
+fn prove_with_config(
+    config: &OpeningConfig,
+    words: &[u32; NTP05_COORDS],
+    context: &Ntp05Context,
+    commitment: Commitment,
+) -> Result<Vec<u8>, String> {
+    let air = OpeningAir::new(commitment, context);
+    let trace = opening_trace(words, context);
+    let proof = p3_uni_stark::prove(config, &air, trace, &[])
+        .map_err(|error| format!("v0.5 proof generation failed: {error}"))?;
+    let bytes = serde_json::to_vec(&proof)
+        .map_err(|error| format!("v0.5 proof serialization failed: {error}"))?;
+    if bytes.len() > MAX_NTP05_PROOF_BYTES {
+        return Err(format!(
+            "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+            bytes.len()
+        ));
+    }
+    Ok(bytes)
+}
+
+fn verify_with_config(
+    config: &OpeningConfig,
+    commitment: Commitment,
+    context: &Ntp05Context,
+    proof_bytes: &[u8],
+) -> Result<(), String> {
+    if proof_bytes.is_empty() {
+        return Err("v0.5 proof is empty".to_string());
+    }
+    if proof_bytes.len() > MAX_NTP05_PROOF_BYTES {
+        return Err(format!(
+            "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+            proof_bytes.len()
+        ));
+    }
+    let proof: OpeningProof = serde_json::from_slice(proof_bytes)
+        .map_err(|error| format!("malformed v0.5 proof encoding: {error}"))?;
+    let air = OpeningAir::new(commitment, context);
+    verify(config, &air, &proof, &[])
+        .map_err(|error| format!("v0.5 proof verification failed: {error}"))
+}
+
+/// Serialized proof that a hidden canonical 64-coordinate vector opens a commitment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ntp05Proof(Vec<u8>);
+
+impl Ntp05Proof {
+    /// Proof bytes, capped by [`MAX_NTP05_PROOF_BYTES`].
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// Reconstruct from bounded bytes (used by the frame decoder after length checks).
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
+        if bytes.is_empty() {
+            return Err("v0.5 proof is empty".to_string());
+        }
+        if bytes.len() > MAX_NTP05_PROOF_BYTES {
+            return Err(format!(
+                "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+                bytes.len()
+            ));
+        }
+        Ok(Self(bytes))
+    }
+}
+
+/// Prove knowledge of the canonical vector opening `commitment` in `context`.
+pub fn prove_opening(
+    vector: &[f64; NTP05_COORDS],
+    context: &Ntp05Context,
+) -> Result<(Commitment, Ntp05Proof), String> {
+    let words = canonical_words(vector)?;
+    let commitment = ntp05_commitment(vector, context)?;
+    let config = opening_config()?;
+    let bytes = prove_with_config(&config, &words, context, commitment)?;
+    Ok((commitment, Ntp05Proof(bytes)))
+}
+
+/// Verify an opening proof against the public commitment and frame context.
+pub fn verify_opening(
+    commitment: &Commitment,
+    context: &Ntp05Context,
+    proof: &Ntp05Proof,
+) -> Result<(), String> {
+    if proof.0.len() > MAX_NTP05_PROOF_BYTES {
+        return Err(format!(
+            "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+            proof.0.len()
+        ));
+    }
+    let config = opening_config()?;
+    verify_with_config(&config, *commitment, context, &proof.0)
+}
+
+// ---------------------------------------------------------------------------------------------
+// NTP v0.5 wire frame (`0x06`) and session integration (Task 4)
+// ---------------------------------------------------------------------------------------------
+
+use crate::decalogy_ext::mera_isometric_compress_16x;
+use crate::ntp2_protocol::{
+    FLAG_LINDBLAD, FLAG_MERA_16X, FLAG_RESERVED_MASK, FLAG_SPLIT_PRIVACY, FLAG_TOPOS_SHEAF,
+    NTP2_MAGIC,
+};
+use crate::ntp_v03::{chacha20_poly1305_open, chacha20_poly1305_seal};
+use crate::ntp_v04::{
+    make_nonce, pack_epoch_seq, unpack_epoch_seq, Ntp04Session, SEQ48_MASK,
+};
+
+/// Flags carried by a v0.5 frame. `FLAG_SSPJ` is deliberately absent: the v0.5 proof does not
+/// claim that SSPJ sanitization was proven.
+pub const NTP05_FLAGS: u8 =
+    FLAG_LINDBLAD | FLAG_MERA_16X | FLAG_TOPOS_SHEAF | FLAG_SPLIT_PRIVACY;
+
+/// Fixed header bytes before the length-delimited proof:
+/// magic(4)+version(1)+flags(1)+session(2)+dims(4)+epoch_seq(8)+basis(8)+commitment(32)+len(4).
+pub const NTP05_FRAME_HEADER_LEN: usize = 64;
+
+/// Bytes after the proof: 16-byte encrypted MERA payload + 16-byte Poly1305 tag.
+pub const NTP05_TRAILER_LEN: usize = 32;
+
+/// Canonical BabyBear prime, used to reject non-canonical commitment word encodings.
+const BABYBEAR_PRIME: u32 = 0x7800_0001;
+
+/// Verified public result of a v0.5 frame; deliberately contains no witness coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ntp05UnpackedFrame {
+    pub version: u8,
+    pub flags: u8,
+    pub context: Ntp05Context,
+    pub commitment: Commitment,
+    pub bulk_ir_state: [f32; 4],
+}
+
+fn parse_commitment(bytes: &[u8]) -> Result<Commitment, String> {
+    if bytes.len() != 32 {
+        return Err("v0.5 commitment must be 32 bytes".to_string());
+    }
+    let mut commitment = [0u32; 8];
+    for (index, word) in commitment.iter_mut().enumerate() {
+        let off = index * 4;
+        let value = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]);
+        if value >= BABYBEAR_PRIME {
+            return Err(format!(
+                "v0.5 commitment word {index} is not canonical BabyBear ({value:#x})"
+            ));
+        }
+        *word = value;
+    }
+    Ok(commitment)
+}
+
+/// Parses a v0.5 frame's public header and verifies its proof without touching AEAD or replay
+/// state. Used by the pack endpoint to report `proof_verified` honestly. The domain check is
+/// bounded before any proof allocation.
+pub fn verify_v05_frame_proof(frame: &[u8]) -> Result<(), String> {
+    if frame.len() < NTP05_FRAME_HEADER_LEN + NTP05_TRAILER_LEN {
+        return Err("NTP v0.5 frame too short".to_string());
+    }
+    if frame[0..4] != NTP2_MAGIC || frame[4] != NTP05_WIRE_VERSION {
+        return Err("NTP v0.5 frame header/version mismatch".to_string());
+    }
+    if (frame[5] & NTP05_FLAGS) != NTP05_FLAGS || (frame[5] & FLAG_RESERVED_MASK) != 0 {
+        return Err("NTP v0.5 frame flags mismatch".to_string());
+    }
+    let session_id = u16::from_le_bytes([frame[6], frame[7]]);
+    let (epoch, seq) = unpack_epoch_seq(u64::from_le_bytes([
+        frame[12], frame[13], frame[14], frame[15], frame[16], frame[17], frame[18], frame[19],
+    ]));
+    let basis_id = u64::from_le_bytes([
+        frame[20], frame[21], frame[22], frame[23], frame[24], frame[25], frame[26], frame[27],
+    ]);
+    let commitment = parse_commitment(&frame[28..60])?;
+    let proof_len = u32::from_le_bytes([frame[60], frame[61], frame[62], frame[63]]) as usize;
+    if proof_len > MAX_NTP05_PROOF_BYTES {
+        return Err(format!(
+            "v0.5 proof length {proof_len} exceeds the {MAX_NTP05_PROOF_BYTES}-byte cap"
+        ));
+    }
+    let expected_len = NTP05_FRAME_HEADER_LEN
+        .checked_add(proof_len)
+        .and_then(|v| v.checked_add(NTP05_TRAILER_LEN))
+        .ok_or_else(|| "NTP v0.5 frame length overflow".to_string())?;
+    if frame.len() != expected_len {
+        return Err("NTP v0.5 frame length mismatch".to_string());
+    }
+    let proof = Ntp05Proof::from_bytes(
+        frame[NTP05_FRAME_HEADER_LEN..NTP05_FRAME_HEADER_LEN + proof_len].to_vec(),
+    )?;
+    let context = Ntp05Context {
+        session_id,
+        basis_id,
+        epoch,
+        seq,
+    };
+    verify_opening(&commitment, &context, &proof)
+}
+
+impl Ntp04Session {
+    /// Packs a canonical 64-coordinate vector into a `v0.5` (`0x06`) frame, proving knowledge of
+    /// its opening and encrypting the 4-value MERA payload with the session AEAD.
+    pub fn pack_v05(&mut self, vector: &[f64; NTP05_COORDS]) -> Result<Vec<u8>, String> {
+        if self.send_seq >= SEQ48_MASK {
+            return Err("NTP v0.5 send_seq exhausted for current epoch; call rotate()".to_string());
+        }
+        let next_seq = self.send_seq + 1;
+        let epoch_seq = pack_epoch_seq(self.epoch, next_seq)?;
+        let context = Ntp05Context {
+            session_id: self.session_id,
+            basis_id: self.basis_id,
+            epoch: self.epoch,
+            seq: next_seq,
+        };
+        let (commitment, proof) = prove_opening(vector, &context)?;
+        let proof_bytes = proof.as_bytes();
+        if proof_bytes.len() > MAX_NTP05_PROOF_BYTES {
+            return Err(format!(
+                "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+                proof_bytes.len()
+            ));
+        }
+
+        let (bulk_ir, _) = mera_isometric_compress_16x(vector);
+        let mut pt = [0u8; 16];
+        for idx in 0..4 {
+            let value = bulk_ir.get(idx).copied().unwrap_or(0.0) as f32;
+            if !value.is_finite() {
+                return Err(format!("v0.5 MERA compression produced non-finite value at {idx}"));
+            }
+            pt[idx * 4..(idx + 1) * 4].copy_from_slice(&value.to_le_bytes());
+        }
+
+        let mut aad = Vec::with_capacity(NTP05_FRAME_HEADER_LEN + proof_bytes.len());
+        aad.extend_from_slice(&NTP2_MAGIC);
+        aad.push(NTP05_WIRE_VERSION);
+        aad.push(NTP05_FLAGS);
+        aad.extend_from_slice(&self.session_id.to_le_bytes());
+        aad.extend_from_slice(&64_u16.to_le_bytes());
+        aad.extend_from_slice(&4_u16.to_le_bytes());
+        aad.extend_from_slice(&epoch_seq.to_le_bytes());
+        aad.extend_from_slice(&self.basis_id.to_le_bytes());
+        for word in commitment {
+            aad.extend_from_slice(&word.to_le_bytes());
+        }
+        aad.extend_from_slice(&(proof_bytes.len() as u32).to_le_bytes());
+        aad.extend_from_slice(proof_bytes);
+
+        let nonce = make_nonce(&self.send_keys.nonce_iv, epoch_seq);
+        let (ct, tag) = chacha20_poly1305_seal(&self.send_keys.aead_key, &nonce, &aad, &pt);
+        self.send_seq = next_seq;
+        let mut frame = Vec::with_capacity(aad.len() + NTP05_TRAILER_LEN);
+        frame.extend_from_slice(&aad);
+        frame.extend_from_slice(&ct);
+        frame.extend_from_slice(&tag);
+        Ok(frame)
+    }
+
+    /// Verifies a `v0.5` (`0x06`) frame: bounded proof parsing, AEAD open, zero-knowledge opening
+    /// verification, and only then replay-window mutation.
+    pub fn verify_v05(&mut self, frame: &[u8]) -> Result<Ntp05UnpackedFrame, String> {
+        if frame.len() < NTP05_FRAME_HEADER_LEN + NTP05_TRAILER_LEN {
+            return Err(format!(
+                "NTP v0.5 frame too short: {} bytes (minimum {})",
+                frame.len(),
+                NTP05_FRAME_HEADER_LEN + NTP05_TRAILER_LEN
+            ));
+        }
+        if frame[0..4] != NTP2_MAGIC {
+            return Err("Invalid NTP magic bytes".to_string());
+        }
+        let version = frame[4];
+        if version != NTP05_WIRE_VERSION {
+            return Err(format!("Unsupported NTP v0.5 wire version 0x{version:02x}"));
+        }
+        let flags = frame[5];
+        if (flags & FLAG_RESERVED_MASK) != 0 {
+            return Err(format!("NTP v0.5 reserved flag bits non-zero: 0x{flags:02x}"));
+        }
+        if (flags & FLAG_MERA_16X) == 0 {
+            return Err("NTP v0.5 missing required FLAG_MERA_16X (0x04)".to_string());
+        }
+        let session_id = u16::from_le_bytes([frame[6], frame[7]]);
+        if session_id != self.session_id {
+            return Err(format!(
+                "NTP v0.5 session_id mismatch: got {session_id}, expected {}",
+                self.session_id
+            ));
+        }
+        let boundary_dim = u16::from_le_bytes([frame[8], frame[9]]);
+        let bulk_ir_dim = u16::from_le_bytes([frame[10], frame[11]]);
+        if (boundary_dim, bulk_ir_dim) != (64, 4) {
+            return Err(format!(
+                "NTP v0.5 dimension mismatch ({boundary_dim}, {bulk_ir_dim})"
+            ));
+        }
+        let epoch_seq = u64::from_le_bytes([
+            frame[12], frame[13], frame[14], frame[15], frame[16], frame[17], frame[18], frame[19],
+        ]);
+        let (epoch, seq) = unpack_epoch_seq(epoch_seq);
+        if epoch != self.epoch {
+            return Err(format!(
+                "NTP v0.5 epoch mismatch: got {epoch}, active {}",
+                self.epoch
+            ));
+        }
+        if seq == 0 {
+            return Err("NTP v0.5 seq=0 is invalid".to_string());
+        }
+        let basis_id = u64::from_le_bytes([
+            frame[20], frame[21], frame[22], frame[23], frame[24], frame[25], frame[26], frame[27],
+        ]);
+        if basis_id != self.basis_id {
+            return Err("NTP v0.5 basis_id mismatch".to_string());
+        }
+        let commitment = parse_commitment(&frame[28..60])?;
+        let proof_len = u32::from_le_bytes([frame[60], frame[61], frame[62], frame[63]]) as usize;
+        if proof_len > MAX_NTP05_PROOF_BYTES {
+            return Err(format!(
+                "v0.5 proof length {proof_len} exceeds the {MAX_NTP05_PROOF_BYTES}-byte cap"
+            ));
+        }
+        let expected_len = NTP05_FRAME_HEADER_LEN
+            .checked_add(proof_len)
+            .and_then(|v| v.checked_add(NTP05_TRAILER_LEN))
+            .ok_or_else(|| "NTP v0.5 frame length overflow".to_string())?;
+        if frame.len() != expected_len {
+            return Err(format!(
+                "NTP v0.5 frame length {} != {expected_len} for proof_len {proof_len}",
+                frame.len()
+            ));
+        }
+
+        let aad_end = NTP05_FRAME_HEADER_LEN + proof_len;
+        let aad = &frame[..aad_end];
+        let ct = &frame[aad_end..aad_end + 16];
+        let mut tag = [0u8; 16];
+        tag.copy_from_slice(&frame[aad_end + 16..aad_end + 32]);
+        let nonce = make_nonce(&self.recv_keys.nonce_iv, epoch_seq);
+        let pt = chacha20_poly1305_open(&self.recv_keys.aead_key, &nonce, aad, ct, &tag)?;
+
+        let mut bulk_ir_state = [0.0f32; 4];
+        for idx in 0..4 {
+            let off = idx * 4;
+            let value = f32::from_le_bytes([pt[off], pt[off + 1], pt[off + 2], pt[off + 3]]);
+            if !value.is_finite() {
+                return Err(format!(
+                    "NTP v0.5 decrypted non-finite payload float at index {idx}"
+                ));
+            }
+            bulk_ir_state[idx] = value;
+        }
+
+        let proof = Ntp05Proof::from_bytes(frame[NTP05_FRAME_HEADER_LEN..aad_end].to_vec())?;
+        let context = Ntp05Context {
+            session_id,
+            basis_id,
+            epoch,
+            seq,
+        };
+        verify_opening(&commitment, &context, &proof)?;
+
+        self.recv_window.check_fresh(seq)?;
+        self.recv_window.accept(seq);
+        Ok(Ntp05UnpackedFrame {
+            version,
+            flags,
+            context,
+            commitment,
+            bulk_ir_state,
+        })
+    }
+}
+
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_encoding_accepts_grid() {
+        assert_eq!(canonical_coordinate(0.0), Some(0));
+        assert_eq!(canonical_coordinate(NTP05_COORD_UNIT), Some(1));
+        assert_eq!(canonical_coordinate(-NTP05_COORD_UNIT), Some((-1i32) as u32));
+    }
+
+    #[test]
+    fn canonical_encoding_round_trips() {
+        for value in [0.0f64, NTP05_COORD_UNIT, -NTP05_COORD_UNIT, 2.0, -2.0, 3.5, -3.5] {
+            let word = canonical_coordinate(value).unwrap();
+            assert_eq!(coordinate_to_f64(word), value);
+        }
+    }
+
+    #[test]
+    fn canonical_encoding_rejects_off_grid_and_out_of_range() {
+        for bad in [
+            5.0,
+            -5.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            NTP05_COORD_UNIT * 0.5,
+            NTP05_COORD_UNIT * 1.5,
+        ] {
+            assert_eq!(canonical_coordinate(bad), None, "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn limb_decomposition_reconstructs_bytes() {
+        for word in [0u32, 1, 0x1234_5678, (1u32 << 31), 0x8000_0000, u32::MAX] {
+            let limbs = coordinate_limbs(word);
+            let bytes = [limbs[0] as u8, limbs[1] as u8, limbs[2] as u8, limbs[3] as u8];
+            assert_eq!(u32::from_le_bytes(bytes), word);
+        }
+    }
+
+    fn context(session_id: u16, basis_id: u64, epoch: u16, seq: u64) -> Ntp05Context {
+        Ntp05Context {
+            session_id,
+            basis_id,
+            epoch,
+            seq,
+        }
+    }
+
+    fn grid(seed: u64) -> [f64; NTP05_COORDS] {
+        let mut state = seed;
+        let mut vector = [0.0f64; NTP05_COORDS];
+        for slot in &mut vector {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let steps = ((state >> 33) % 2001) as i64 - 1000;
+            *slot = (steps as f64) * 1024.0 * NTP05_COORD_UNIT;
+        }
+        vector
+    }
+
+    #[test]
+    fn commitment_is_deterministic() {
+        let c = context(0xC6A2, 0x4627_5B69_C895_0CB6, 0, 1);
+        let vector = grid(7);
+        assert_eq!(ntp05_commitment(&vector, &c), ntp05_commitment(&vector, &c));
+    }
+
+    #[test]
+    fn commitment_binds_every_context_field() {
+        let c = context(0xC6A2, 0x4627_5B69_C895_0CB6, 3, 9);
+        let vector = grid(11);
+        let base = ntp05_commitment(&vector, &c).unwrap();
+        let variants = [
+            context(c.session_id ^ 1, c.basis_id, c.epoch, c.seq),
+            context(c.session_id, c.basis_id ^ 1, c.epoch, c.seq),
+            context(c.session_id, c.basis_id, c.epoch ^ 1, c.seq),
+            context(c.session_id, c.basis_id, c.epoch, c.seq ^ 1),
+        ];
+        for altered in variants {
+            assert_ne!(base, ntp05_commitment(&vector, &altered).unwrap());
+        }
+    }
+
+    #[test]
+    fn commitment_binds_every_coordinate() {
+        let c = context(1, 2, 0, 1);
+        let vector = grid(17);
+        let base = ntp05_commitment(&vector, &c).unwrap();
+        for index in 0..NTP05_COORDS {
+            let mut altered = vector;
+            altered[index] += 1024.0 * NTP05_COORD_UNIT;
+            assert_ne!(
+                base,
+                ntp05_commitment(&altered, &c).unwrap(),
+                "coordinate {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn commitment_rejects_non_canonical_input() {
+        let c = context(1, 2, 0, 1);
+        for bad in [f64::NAN, f64::INFINITY, 5.0, NTP05_COORD_UNIT * 0.5] {
+            let mut vector = grid(3);
+            vector[17] = bad;
+            assert!(ntp05_commitment(&vector, &c).is_err(), "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn transcript_matches_commitment_and_has_expected_shape() {
+        let c = context(0xC6A2, 0x4627_5B69_C895_0CB6, 0, 1);
+        let vector = grid(7);
+        let transcript = sponge_transcript(&vector, &c).unwrap();
+        assert_eq!(transcript.commitment, ntp05_commitment(&vector, &c).unwrap());
+        assert_eq!(transcript.inputs.len(), NTP05_SPONGE_BLOCKS);
+        assert_eq!(transcript.outputs.len(), NTP05_SPONGE_BLOCKS);
+    }
+
+    #[test]
+    fn rounds_match_native_permutation() {
+        let perm = p3_baby_bear::default_babybear_poseidon2_16();
+        for seed in 0..4u32 {
+            let mut input = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+            for (index, slot) in input.iter_mut().enumerate() {
+                *slot = BabyBear::new((seed * 97 + index as u32 * 13) % 1000);
+            }
+            let native: Vec<u32> = perm
+                .permute(input)
+                .iter()
+                .map(|v| v.as_canonical_u32())
+                .collect();
+            let mine: Vec<u32> = poseidon2_rounds(input)
+                .output
+                .iter()
+                .map(|v| v.as_canonical_u32())
+                .collect();
+            assert_eq!(mine, native, "permutation {seed}");
+        }
+    }
+
+    #[test]
+    fn each_round_links_to_the_next() {
+        let rounds = poseidon2_rounds([BabyBear::new(11); NTP05_POSEIDON2_WIDTH]);
+        assert_eq!(rounds.rounds.len(), NTP05_ROUNDS_PERM);
+        let mut state = rounds.input;
+        for round in &rounds.rounds {
+            let input: Vec<u32> = round.input.iter().map(|v| v.as_canonical_u32()).collect();
+            let want: Vec<u32> = state.iter().map(|v| v.as_canonical_u32()).collect();
+            assert_eq!(input, want);
+            state = round.output;
+        }
+        let end: Vec<u32> = state.iter().map(|v| v.as_canonical_u32()).collect();
+        let out: Vec<u32> = rounds.output.iter().map(|v| v.as_canonical_u32()).collect();
+        assert_eq!(end, out);
+    }
+
+    #[test]
+    fn each_transcript_step_reproduces_the_next_input() {
+        let c = context(3, 5, 7, 11);
+        let vector = grid(19);
+        let transcript = sponge_transcript(&vector, &c).unwrap();
+        let blocks = ntp05_absorb_blocks(&canonical_words(&vector).unwrap(), &c);
+        let mut state = [BabyBear::default(); NTP05_POSEIDON2_WIDTH];
+        for (block, chunk) in blocks.iter().enumerate() {
+            for (slot, value) in state[..NTP05_POSEIDON2_WIDTH - 1]
+                .iter_mut()
+                .zip(chunk)
+            {
+                *slot += *value;
+            }
+            let got: Vec<u32> = transcript.inputs[block]
+                .iter()
+                .map(|v| v.as_canonical_u32())
+                .collect();
+            let want: Vec<u32> = state.iter().map(|v| v.as_canonical_u32()).collect();
+            assert_eq!(got, want, "block {block}");
+            state = transcript.outputs[block];
+        }
+    }
+
+    #[test]
+    fn opening_air_proves_and_verifies() {
+        let c = context(0xC6A2, 0x4627_5B69_C895_0CB6, 0, 1);
+        let vector = grid(7);
+        let (commitment, proof) = prove_opening(&vector, &c).expect("public prove");
+        assert!(proof.as_bytes().len() <= MAX_NTP05_PROOF_BYTES);
+        verify_opening(&commitment, &c, &proof).expect("public verify");
+        let cfg = opening_config_seeded(7);
+        verify_with_config(&cfg, commitment, &c, proof.as_bytes()).expect("verify seeded");
+
+        let mut wrong = commitment;
+        wrong[0] ^= 1;
+        assert!(verify_with_config(&cfg, wrong, &c, proof.as_bytes()).is_err());
+        assert!(verify_opening(&wrong, &c, &proof).is_err());
+
+        for altered in [
+            context(c.session_id ^ 1, c.basis_id, c.epoch, c.seq),
+            context(c.session_id, c.basis_id ^ 1, c.epoch, c.seq),
+            context(c.session_id, c.basis_id, c.epoch ^ 1, c.seq),
+            context(c.session_id, c.basis_id, c.epoch, c.seq ^ 1),
+        ] {
+            assert!(verify_opening(&commitment, &altered, &proof).is_err());
+        }
+
+        let mut tampered = proof.as_bytes().to_vec();
+        let mid = tampered.len() / 2;
+        tampered[mid] ^= 0x01;
+        assert!(verify_with_config(&cfg, commitment, &c, &tampered).is_err());
+        assert!(verify_with_config(&cfg, commitment, &c, &proof.as_bytes()[..mid]).is_err());
+        assert!(verify_with_config(&cfg, commitment, &c, &[]).is_err());
+        assert!(verify_with_config(
+            &cfg,
+            commitment,
+            &c,
+            &vec![0u8; MAX_NTP05_PROOF_BYTES + 1]
+        )
+        .is_err());
+        assert!(Ntp05Proof::from_bytes(Vec::new()).is_err());
+        assert!(Ntp05Proof::from_bytes(vec![0u8; MAX_NTP05_PROOF_BYTES + 1]).is_err());
+        assert!(Ntp05Proof::from_bytes(proof.as_bytes().to_vec()).is_ok());
+    }
+
+    #[test]
+    fn v05_conformance_vector_matches_documented_commitment() {
+        let c = context(0xC6A2, 0x4627_5B69_C895_0CB6, 3, 9);
+        let mut vector = [0.0f64; NTP05_COORDS];
+        for (index, slot) in vector.iter_mut().enumerate() {
+            *slot = (index as f64 - 32.0) * 1024.0 * NTP05_COORD_UNIT;
+        }
+        let commitment = ntp05_commitment(&vector, &c).unwrap();
+        let mut bytes = [0u8; 32];
+        for (i, word) in commitment.iter().enumerate() {
+            bytes[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+        }
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            commitment,
+            [995154067, 1833910189, 174209907, 923314192, 664731423, 1143688679, 1573223995, 912726468]
+        );
+        assert_eq!(
+            hex,
+            "93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736"
+        );
+        let (proved_commitment, proof) = prove_opening(&vector, &c).expect("conformance prove");
+        assert_eq!(proved_commitment, commitment);
+        verify_opening(&commitment, &c, &proof).expect("conformance proof verifies");
+        assert!(proof.as_bytes().len() <= MAX_NTP05_PROOF_BYTES);
+    }
+
+    fn frame_sessions() -> (Ntp04Session, Ntp04Session) {
+        use crate::ntp_v02::DEFAULT_BASIS_DESCRIPTOR;
+        use crate::ntp_v04::Role;
+        use crate::x25519::x25519_public_key;
+        let c_priv = [0x11u8; 32];
+        let s_priv = [0x22u8; 32];
+        let c_pub = x25519_public_key(&c_priv);
+        let s_pub = x25519_public_key(&s_priv);
+        let c_nonce = [0x33u8; 32];
+        let s_nonce = [0x44u8; 32];
+        let psk = b"ntp05-frame-test-psk";
+        let (cli, _) = Ntp04Session::from_handshake(
+            Role::Client,
+            &c_priv,
+            &s_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            psk,
+        )
+        .unwrap();
+        let (srv, _) = Ntp04Session::from_handshake(
+            Role::Server,
+            &s_priv,
+            &c_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            psk,
+        )
+        .unwrap();
+        (cli, srv)
+    }
+
+    #[test]
+    fn v05_frame_roundtrip_tamper_replay_and_context_binding() {
+        let (mut cli, mut srv) = frame_sessions();
+        let vector = grid(23);
+        let frame = cli.pack_v05(&vector).expect("pack v0.5");
+        assert_eq!(cli.send_seq, 1);
+        assert_eq!(frame[4], NTP05_WIRE_VERSION);
+        assert!(frame.len() <= NTP05_FRAME_HEADER_LEN + MAX_NTP05_PROOF_BYTES + NTP05_TRAILER_LEN);
+        let proof_len =
+            u32::from_le_bytes([frame[60], frame[61], frame[62], frame[63]]) as usize;
+        assert_eq!(frame.len(), NTP05_FRAME_HEADER_LEN + proof_len + NTP05_TRAILER_LEN);
+
+        let snapshot = (
+            srv.recv_window.highest_seq,
+            srv.recv_window.bitmap,
+            srv.recv_window.initialized,
+            srv.send_seq,
+        );
+        let mut bad_commitment = frame.clone();
+        bad_commitment[28] ^= 1;
+        assert!(srv.verify_v05(&bad_commitment).is_err());
+        let mut bad_proof = frame.clone();
+        bad_proof[NTP05_FRAME_HEADER_LEN] ^= 1;
+        assert!(srv.verify_v05(&bad_proof).is_err());
+        let mut bad_ct = frame.clone();
+        let ct_off = NTP05_FRAME_HEADER_LEN + proof_len;
+        bad_ct[ct_off] ^= 1;
+        assert!(srv.verify_v05(&bad_ct).is_err());
+        let mut oversized_len = frame.clone();
+        oversized_len[60..64].copy_from_slice(&((MAX_NTP05_PROOF_BYTES + 1) as u32).to_le_bytes());
+        assert!(srv.verify_v05(&oversized_len).is_err());
+        assert!(srv.verify_v05(&frame[..frame.len() - 1]).is_err());
+        assert!(srv.verify_v05(&frame[..30]).is_err());
+        assert!(cli.verify_v05(&frame).is_err());
+        assert_eq!(
+            snapshot,
+            (
+                srv.recv_window.highest_seq,
+                srv.recv_window.bitmap,
+                srv.recv_window.initialized,
+                srv.send_seq,
+            )
+        );
+
+        let unpacked = srv.verify_v05(&frame).expect("verify v0.5");
+        let expected_context = Ntp05Context {
+            session_id: cli.session_id,
+            basis_id: cli.basis_id,
+            epoch: cli.epoch,
+            seq: 1,
+        };
+        assert_eq!(unpacked.version, NTP05_WIRE_VERSION);
+        assert_eq!(unpacked.context, expected_context);
+        let expected_commitment = ntp05_commitment(&vector, &expected_context).unwrap();
+        assert_eq!(unpacked.commitment, expected_commitment);
+        let (mera, _) = mera_isometric_compress_16x(&vector);
+        for idx in 0..4 {
+            assert_eq!(unpacked.bulk_ir_state[idx], mera[idx] as f32);
+        }
+        let accepted = (
+            srv.recv_window.highest_seq,
+            srv.recv_window.bitmap,
+            srv.recv_window.initialized,
+        );
+        assert!(srv.verify_v05(&frame).is_err());
+        assert_eq!(
+            accepted,
+            (
+                srv.recv_window.highest_seq,
+                srv.recv_window.bitmap,
+                srv.recv_window.initialized,
+            )
+        );
+
+        let proof = Ntp05Proof::from_bytes(
+            frame[NTP05_FRAME_HEADER_LEN..NTP05_FRAME_HEADER_LEN + proof_len].to_vec(),
+        )
+        .unwrap();
+        verify_opening(&expected_commitment, &expected_context, &proof).unwrap();
+        let mut wrong_context = expected_context;
+        wrong_context.seq += 1;
+        assert!(verify_opening(&expected_commitment, &wrong_context, &proof).is_err());
+    }
+}

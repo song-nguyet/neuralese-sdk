@@ -26,7 +26,7 @@ use crate::x25519::{os_random_32, x25519_diffie_hellman, x25519_public_key, zero
 
 pub const NTP04_WIRE_VERSION: u8 = 0x05;
 pub const NTP04_FRAME_LEN: usize = 76;
-const SEQ48_MASK: u64 = (1u64 << 48) - 1;
+pub(crate) const SEQ48_MASK: u64 = (1u64 << 48) - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -41,10 +41,10 @@ pub enum Direction {
 }
 
 #[derive(Debug, Clone)]
-struct DirKeys {
-    aead_key: [u8; 32],
-    nonce_iv: [u8; 12],
-    commit_key: [u8; 32],
+pub(crate) struct DirKeys {
+    pub(crate) aead_key: [u8; 32],
+    pub(crate) nonce_iv: [u8; 12],
+    pub(crate) commit_key: [u8; 32],
 }
 
 impl DirKeys {
@@ -119,9 +119,9 @@ pub struct Ntp04Session {
     pub epoch: u16,
     pub send_seq: u64,
     pub recv_window: Ntp02ReplayWindow,
-    epoch_secret: [u8; 32],
-    send_keys: DirKeys,
-    recv_keys: DirKeys,
+    pub(crate) epoch_secret: [u8; 32],
+    pub(crate) send_keys: DirKeys,
+    pub(crate) recv_keys: DirKeys,
 }
 
 impl Drop for Ntp04Session {
@@ -267,18 +267,18 @@ fn derive_phase_commit(vec64: &[f64], commit_key: &[u8; 32]) -> u64 {
     u64::from_le_bytes([mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], mac[6], mac[7]])
 }
 
-fn pack_epoch_seq(epoch: u16, seq: u64) -> Result<u64, String> {
+pub(crate) fn pack_epoch_seq(epoch: u16, seq: u64) -> Result<u64, String> {
     if seq == 0 || seq > SEQ48_MASK {
         return Err(format!("NTP v0.4 seq {seq} out of valid range [1, 2^48-1]"));
     }
     Ok(((epoch as u64) << 48) | seq)
 }
 
-fn unpack_epoch_seq(val: u64) -> (u16, u64) {
+pub(crate) fn unpack_epoch_seq(val: u64) -> (u16, u64) {
     ((val >> 48) as u16, val & SEQ48_MASK)
 }
 
-fn make_nonce(iv: &[u8; 12], epoch_seq: u64) -> [u8; 12] {
+pub(crate) fn make_nonce(iv: &[u8; 12], epoch_seq: u64) -> [u8; 12] {
     let mut nonce = *iv;
     let b = epoch_seq.to_le_bytes();
     for i in 0..8 {
