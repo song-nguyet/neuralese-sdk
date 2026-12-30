@@ -2,7 +2,7 @@
 
 > **Status:** draft research extension (`neuralese-sdk` `v4.2.0`, 2026-12-30) · **Magic:** `NTP2` · **Wire version:** `0x06` · **Frame length:** `96 + proof_len` bytes (proof capped at 256 KiB; measured ~81–83 KB on the conformance vector)
 > **Backend:** Plonky3 `0.8.0` (`p3-uni-stark`, `p3-fri::HidingFriPcs`, `p3-merkle-tree::MerkleTreeHidingMmcs`; dual-licensed MIT OR Apache-2.0)
-> **Implementations:** Rust `crates/neuralese-sdk-core/src/ntp_v05.rs` (core proof/commitment/frame) and the explicit proxy routes in `http_proxy.rs`; independent pure-Python stdlib canonical encoding, Poseidon2 commitment, and bounded frame-header parser in `python/neuralese_sdk/ntp05.py`
+> **Implementations:** Rust `crates/neuralese-sdk-core/src/ntp_v05.rs` (core proof/commitment/frame) and the explicit proxy routes in `http_proxy.rs`; independent pure-Python stdlib canonical encoding, Poseidon2 commitment, bounded frame-header parser, and AEAD frame pack/verify helpers (proof verification delegated to a callback) in `python/neuralese_sdk/ntp05.py`
 > **Relationship to v0.4:** v0.4 (`0x05`, 76 B) is byte-for-byte unchanged. v0.5 is opt-in and is never silently substituted for a requested v0.4 frame.
 
 ## 1. What v0.5 proves — and what it does not prove
@@ -116,6 +116,8 @@ Total frame length is exactly `96 + proof_len` bytes. The AEAD uses the existing
 
 ## 6. HTTP proxy routes
 
+Python stdlib helpers `pack_v05_frame(session, vector, proof)` and `verify_v05_frame(session, frame, verify_proof)` mirror the frame AEAD/context/replay rules; `verify_proof(commitment, context, proof)` must verify the proof (for example via the Rust backend) before the replay window is mutated.
+
 The explicit routes reuse the existing authentication, origin, audit, session-confirmation, body-size (1 MiB), and halt policies:
 
 - `POST /v2/ntp05-pack` — body `{ "thought" | "vector": [64 canonical numbers] }`; requires a confirmed session header/field. Response carries `protocol: "NTP-frame-v0.5"`, `wire_version: "0x06"`, `session_key`, `session_id`, `epoch`, `seq`, `ntp05_wire_bytes`, `proof_verified: true`, and `frame_hex`. The server also runs the proof check before reporting `proof_verified`.
@@ -150,7 +152,9 @@ Expected commitment bytes (little-endian words):
 93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736
 ```
 
-Proof verification for this vector must return `Ok(())` (the randomized proof bytes are not pinned). This vector is asserted by the Rust test `ntp_v05::tests::v05_conformance_vector_matches_documented_commitment` and independently reproduced bit-for-bit by `python/neuralese_sdk/ntp05.py` (`tests/test_ntp05_commitment.py`). The Python stdlib module implements canonical encoding, the 25-block Poseidon2 absorption schedule, commitment bytes, and bounded frame-header parsing; STARK proof and AEAD verification remain in the Rust verifier.
+Proof verification for this vector must return `Ok(())` (the randomized proof bytes are not pinned). This vector is asserted by the Rust test `ntp_v05::tests::v05_conformance_vector_matches_documented_commitment` and independently reproduced bit-for-bit by `python/neuralese_sdk/ntp05.py` (`tests/test_ntp05_commitment.py`). The Python stdlib module implements canonical encoding, the 25-block Poseidon2 absorption schedule, commitment bytes, bounded frame-header parsing, and AEAD frame pack/verify helpers with an explicit proof-verification callback; STARK proof verification remains in Rust.
+
+The frozen v0.5 interop corpus lives in `spec/ntp05_interop/vectors_v1.json` with hash manifest `manifest_v1.json`. It freezes canonical boundary/rejection vectors, commitment vectors, frame-header accept/reject cases, a deterministic cross-language AEAD frame vector (`v05_frame_aead_roundtrip`), and a proof-vector result checked by the Rust Plonky3 test `ntp05_frozen_interop_corpus_cross_language`. The Python runner is `python/neuralese_sdk/ntp05_interop.py` / `scripts/run_ntp05_interop_conformance.py` and verifies the manifest hashes, all 15 Python-side vectors, and that proof-vector commitments match; the Rust test builds the same AEAD frame byte-for-byte and proves/verifies the frozen proof vector.
 
 ## 8. Measured cost
 
