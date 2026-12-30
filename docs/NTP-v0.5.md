@@ -3,6 +3,7 @@
 > **Status:** draft research extension (`neuralese-sdk` `v4.2.0`, 2026-12-30) · **Magic:** `NTP2` · **Wire version:** `0x06` · **Frame length:** `96 + proof_len` bytes (proof capped at 256 KiB; measured ~81–83 KB on the conformance vector)
 > **Backend:** Plonky3 `0.8.0` (`p3-uni-stark`, `p3-fri::HidingFriPcs`, `p3-merkle-tree::MerkleTreeHidingMmcs`; dual-licensed MIT OR Apache-2.0)
 > **Implementations:** Rust `crates/neuralese-sdk-core/src/ntp_v05.rs` (core proof/commitment/frame) and the explicit proxy routes in `http_proxy.rs`; independent pure-Python stdlib canonical encoding, Poseidon2 commitment, bounded frame-header parser, and AEAD frame pack/verify helpers (proof verification delegated to a callback) in `python/neuralese_sdk/ntp05.py`
+> **Deep review:** [`NTP-v0.5-deep-review.md`](./NTP-v0.5-deep-review.md) (constraint map, adversarial model, resource bounds, residual risks)
 > **Relationship to v0.4:** v0.4 (`0x05`, 76 B) is byte-for-byte unchanged. v0.5 is opt-in and is never silently substituted for a requested v0.4 frame.
 
 ## 1. What v0.5 proves — and what it does not prove

@@ -1718,6 +1718,41 @@ mod tests {
         assert!(Ntp05Proof::from_bytes(Vec::new()).is_err());
         assert!(Ntp05Proof::from_bytes(vec![0u8; MAX_NTP05_PROOF_BYTES + 1]).is_err());
         assert!(Ntp05Proof::from_bytes(proof.as_bytes().to_vec()).is_ok());
+
+        // Malformed/truncated/mutated compressed envelopes must never panic or verify.
+        let valid = proof.as_bytes();
+        for cut in [1usize, 4, 5, 10, valid.len() / 4, valid.len() / 2, valid.len() - 1] {
+            assert!(
+                verify_with_config(&cfg, commitment, &c, &valid[..cut]).is_err(),
+                "truncation at {cut} unexpectedly verified"
+            );
+        }
+        for step in 1..=24usize {
+            let mut mutated = valid.to_vec();
+            let pos = (step * 7919) % mutated.len();
+            mutated[pos] ^= 0x80;
+            assert!(
+                verify_with_config(&cfg, commitment, &c, &mutated).is_err(),
+                "mutation at {pos} unexpectedly verified"
+            );
+        }
+        for raw_garbage in [
+            vec![0xFFu8; 64],
+            vec![0u8; 8],
+            vec![0x80, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F],
+        ] {
+            let mut enc = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(&raw_garbage).unwrap();
+            let mut wire = NTP05_PROOF_BINARY_MAGIC.to_vec();
+            wire.extend_from_slice(&enc.finish().unwrap());
+            assert!(verify_with_config(&cfg, commitment, &c, &wire).is_err());
+        }
+        let mut n5z1_bad = NTP05_PROOF_WIRE_MAGIC.to_vec();
+        n5z1_bad.extend_from_slice(b"not-json");
+        assert!(verify_with_config(&cfg, commitment, &c, &n5z1_bad).is_err());
+        let mut n5b1_empty = NTP05_PROOF_BINARY_MAGIC.to_vec();
+        n5b1_empty.extend_from_slice(&[]);
+        assert!(verify_with_config(&cfg, commitment, &c, &n5b1_empty).is_err());
     }
 
     #[test]
