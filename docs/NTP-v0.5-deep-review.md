@@ -19,7 +19,7 @@ The proof does **not** claim:
 - that the encrypted/v0.4 payload is remotely attested;
 - production-grade security or independent audit status.
 
-Accordingly `NTP05_FLAGS = 0x1e` deliberately omits `FLAG_SSPJ`; the 0x06 frame still carries the AEAD-protected four-value MERA payload for compatibility with the NTP payload model.
+Accordingly `NTP05_FLAGS = 0x1e` deliberately omits `FLAG_SSPJ`, and the verifier requires exactly `0x1e` (setting `FLAG_SSPJ` or any other flag is rejected); the 0x06 frame still carries the AEAD-protected four-value MERA payload for compatibility with the NTP payload model.
 
 ## 2. Assets and adversarial model
 

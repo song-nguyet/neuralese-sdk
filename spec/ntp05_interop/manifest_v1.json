@@ -1,19 +1,19 @@
 {
   "schema": "neuralese.ntp05-interop.manifest.v1",
   "vectors_file": "vectors_v1.json",
-  "vectors_file_sha256": "ae3357bac10010f086ce96ea3a6f2f66547a2b06ef08ea16fa740e7ed3a69ded",
-  "vectors_canonical_sha256": "bfbd79114a085c4bfa52c91853985427b144906f0d4fadbb72b2659c4b67b21e",
+  "vectors_file_sha256": "28304a794d08ef8ddf4c9fdd5f5ac528e1fe2cfb729aa378ac74e8da1fbf81f7",
+  "vectors_canonical_sha256": "23a020a6c1ddf8a69126de4b68faccaaf82f0aef53726883968a57bd99fa8674",
   "counts": {
-    "total": 15,
+    "total": 16,
     "by_operation": {
       "canonical": 1,
       "commitment": 2,
-      "frame_header": 11,
+      "frame_header": 12,
       "frame_aead": 1
     },
     "by_expect": {
       "accepted_true": 9,
-      "accepted_false": 17
+      "accepted_false": 18
     },
     "proof_vectors": 1
   },
