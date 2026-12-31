@@ -122,7 +122,7 @@ Verification order in `Ntp04Session::verify_v05`:
 6. Check replay freshness (`check_fresh`) without mutation.
 7. Only then call `recv_window.accept(seq)` and return metadata (no witness vector).
 
-Tests cover tampered commitment, proof byte, ciphertext/tag, oversized proof-length fields, truncated frames, replay, reflection (C2S/S2C keys), wrong context, and failed-proof state immutability. The sequence/epoch state is never mutated on failed verification.
+Tests cover tampered commitment, proof byte, ciphertext/tag, oversized proof-length fields, truncated frames, magic/version/flags/dims/session/epoch/basis/seq=0 header failures, replay, reflection (C2S/S2C keys), wrong context, and failed-proof state immutability. The sequence/epoch state is never mutated on failed verification.
 
 ## 8. HTTP surface and bounds
 
