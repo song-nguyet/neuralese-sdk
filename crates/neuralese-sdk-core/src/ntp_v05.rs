@@ -996,7 +996,7 @@ fn opening_config_with_rngs(val_rng: StdRng, pcs_rng: StdRng) -> OpeningConfig {
         log_blowup: 2,
         log_final_poly_len: 0,
         max_log_arity: 1,
-        num_queries: 32,
+        num_queries: 40,
         batch_proof_of_work_bits: 0,
         commit_proof_of_work_bits: 0,
         query_proof_of_work_bits: 16,
@@ -1188,8 +1188,8 @@ pub fn verify_opening(
 
 use crate::decalogy_ext::mera_isometric_compress_16x;
 use crate::ntp2_protocol::{
-    FLAG_LINDBLAD, FLAG_MERA_16X, FLAG_RESERVED_MASK, FLAG_SPLIT_PRIVACY, FLAG_SSPJ,
-    FLAG_TOPOS_SHEAF, NTP2_MAGIC,
+    FLAG_LINDBLAD, FLAG_MERA_16X, FLAG_RESERVED_MASK, FLAG_SPLIT_PRIVACY, FLAG_TOPOS_SHEAF,
+    NTP2_MAGIC,
 };
 use crate::ntp_v03::{chacha20_poly1305_open, chacha20_poly1305_seal};
 use crate::ntp_v04::{
@@ -1679,7 +1679,7 @@ mod tests {
         let vector = grid(7);
         let (commitment, proof) = prove_opening(&vector, &c).expect("public prove");
         assert!(proof.as_bytes().starts_with(NTP05_PROOF_BINARY_MAGIC));
-        assert!(proof.as_bytes().len() < MAX_NTP05_PROOF_BYTES / 2);
+        assert!(proof.as_bytes().len() < MAX_NTP05_PROOF_BYTES * 3 / 4);
         verify_opening(&commitment, &c, &proof).expect("public verify");
         let cfg = opening_config_seeded(7);
         verify_with_config(&cfg, commitment, &c, proof.as_bytes()).expect("verify seeded");
@@ -1830,7 +1830,7 @@ mod tests {
         let (proved_commitment, proof) = prove_opening(&vector, &c).expect("conformance prove");
         assert_eq!(proved_commitment, commitment);
         assert!(proof.as_bytes().starts_with(NTP05_PROOF_BINARY_MAGIC));
-        assert!(proof.as_bytes().len() < MAX_NTP05_PROOF_BYTES / 2);
+        assert!(proof.as_bytes().len() < MAX_NTP05_PROOF_BYTES * 3 / 4);
         verify_opening(&commitment, &c, &proof).expect("conformance proof verifies");
     }
 
@@ -1916,7 +1916,7 @@ mod tests {
         missing_mera[5] &= !FLAG_MERA_16X;
         assert!(srv.verify_v05(&missing_mera).is_err());
         let mut extra_sspj = frame.clone();
-        extra_sspj[5] |= FLAG_SSPJ;
+        extra_sspj[5] |= crate::ntp2_protocol::FLAG_SSPJ;
         assert!(srv.verify_v05(&extra_sspj).is_err());
         let mut bad_session = frame.clone();
         bad_session[6] ^= 1;
