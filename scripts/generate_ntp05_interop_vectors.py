@@ -70,7 +70,12 @@ def main() -> None:
             ],
         }
     )
-    for vid, ctx, vec in (("v05_commitment_docs", ctx_docs, vec_docs), ("v05_commitment_alt", ctx_alt, vec_alt)):
+    ctx_high = Ntp05Context(0xFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFF, 0xFFFFFFFFFFFFFFFF)
+    for vid, ctx, vec in (
+        ("v05_commitment_docs", ctx_docs, vec_docs),
+        ("v05_commitment_alt", ctx_alt, vec_alt),
+        ("v05_commitment_high_u64_context", ctx_high, vec_docs),
+    ):
         words = list(ntp05_commitment_words(vec, ctx))
         vectors.append(
             {
