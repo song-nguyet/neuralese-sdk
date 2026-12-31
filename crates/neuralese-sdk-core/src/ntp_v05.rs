@@ -2041,6 +2041,38 @@ mod tests {
         }
         assert!(saw_frame_aead, "missing frame_aead vector");
 
+        let mut saw_commitment = 0usize;
+        for vector in vectors {
+            if vector["operation"].as_str() == Some("commitment") {
+                saw_commitment += 1;
+                let ctx = &vector["context"];
+                let context = Ntp05Context {
+                    session_id: ctx["session_id"].as_u64().unwrap() as u16,
+                    basis_id: ctx["basis_id"].as_u64().unwrap(),
+                    epoch: ctx["epoch"].as_u64().unwrap() as u16,
+                    seq: ctx["seq"].as_u64().unwrap(),
+                };
+                let mut coords = [0.0f64; NTP05_COORDS];
+                for (slot, value) in coords.iter_mut().zip(vector["vector"].as_array().unwrap()) {
+                    *slot = value.as_f64().unwrap();
+                }
+                let commitment = ntp05_commitment(&coords, &context).unwrap();
+                let expected_words: Vec<u32> = vector["expect"]["words"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_u64().unwrap() as u32)
+                    .collect();
+                assert_eq!(commitment.to_vec(), expected_words, "{}", vector["id"]);
+                let mut bytes = [0u8; 32];
+                for (i, word) in commitment.iter().enumerate() {
+                    bytes[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+                }
+                assert_eq!(hex_encode(&bytes), vector["expect"]["commitment_hex"].as_str().unwrap());
+            }
+        }
+        assert!(saw_commitment >= 3);
+
         let proof_vectors = json["proof_vectors"].as_array().expect("proof_vectors array");
         let pv = &proof_vectors[0];
         let ctx = &pv["context"];

@@ -23,7 +23,7 @@ class TestNtp05InteropCorpus(unittest.TestCase):
         self.assertEqual(corpus["schema"], CORPUS_SCHEMA)
         ids = [v["id"] for v in corpus["vectors"]]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertEqual(len(corpus["vectors"]), 16)
+        self.assertEqual(len(corpus["vectors"]), 17)
         self.assertEqual(len(corpus["proof_vectors"]), 1)
         ops = {v["operation"] for v in corpus["vectors"]}
         self.assertEqual(ops, {"canonical", "commitment", "frame_header", "frame_aead"})
@@ -44,7 +44,7 @@ class TestNtp05InteropCorpus(unittest.TestCase):
         corpus = load_corpus(VECTORS, MANIFEST)
         report = run_conformance(corpus)
         self.assertTrue(report["all_passed"], report.get("failures", [])[:3])
-        self.assertEqual(report["counts"], {"total": 16, "passed": 16, "failed": 0})
+        self.assertEqual(report["counts"], {"total": 17, "passed": 17, "failed": 0})
         self.assertEqual(report["proof_vectors"][0]["id"], "v05_proof_docs_vector")
         self.assertTrue(report["proof_vectors"][0]["commitment_matches"])
         self.assertIsNone(report["proof_vectors"][0]["proof_verified"])

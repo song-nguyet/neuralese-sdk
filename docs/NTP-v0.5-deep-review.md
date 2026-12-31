@@ -152,7 +152,7 @@ Frozen corpus `spec/ntp05_interop/vectors_v1.json` (with hash-verified `manifest
 - deterministic cross-language AEAD frame vector (`v05_frame_aead_roundtrip`, opaque dummy proof);
 - proof vector whose commitment is checked in Python and whose proof is proved/verified by Rust.
 
-The Rust test `ntp05_frozen_interop_corpus_cross_language` builds the same AEAD frame byte-for-byte from the Python-generated vector and proves/verifies the frozen proof vector. The Python runner verifies 16/16 executable vectors and manifest hashes.
+The Rust test `ntp05_frozen_interop_corpus_cross_language` builds the same AEAD frame byte-for-byte from the Python-generated vector and proves/verifies the frozen proof vector. The Python runner verifies 17/17 executable vectors and manifest hashes.
 
 ## 10. Measured cost and test evidence
 
