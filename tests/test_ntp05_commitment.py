@@ -77,6 +77,13 @@ class TestNtp05Canonical(unittest.TestCase):
             canonical_words([0.0] * 64 + [0.0])
 
 
+    def test_header_covers_full_u64_context(self):
+        header = ntp05_header(Ntp05Context(0xFFFF, 0xFFFFFFFFFFFFFFFF, 0xFFFF, 0xFFFFFFFFFFFFFFFF))
+        self.assertEqual(len(header), 46)
+        self.assertEqual(list(header[32:37]), [0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x000F])
+        self.assertEqual(list(header[41:46]), [0x7FFF, 0x7FFF, 0x7FFF, 0x7FFF, 0x000F])
+
+
 class TestNtp05Commitment(unittest.TestCase):
     def context(self) -> Ntp05Context:
         return Ntp05Context(0xC6A2, 0x46275B69C8950CB6, 3, 9)
