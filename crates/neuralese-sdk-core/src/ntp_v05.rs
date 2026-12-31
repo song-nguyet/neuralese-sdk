@@ -1891,6 +1891,35 @@ mod tests {
         assert!(srv.verify_v05(&frame[..frame.len() - 1]).is_err());
         assert!(srv.verify_v05(&frame[..30]).is_err());
         assert!(cli.verify_v05(&frame).is_err());
+        // Header/context validation failures all reject before replay mutation.
+        let mut bad_magic = frame.clone();
+        bad_magic[0] = 0;
+        assert!(srv.verify_v05(&bad_magic).is_err());
+        let mut bad_version = frame.clone();
+        bad_version[4] = 0x05;
+        assert!(srv.verify_v05(&bad_version).is_err());
+        let mut reserved_flags = frame.clone();
+        reserved_flags[5] |= 0x20;
+        assert!(srv.verify_v05(&reserved_flags).is_err());
+        let mut missing_mera = frame.clone();
+        missing_mera[5] &= !FLAG_MERA_16X;
+        assert!(srv.verify_v05(&missing_mera).is_err());
+        let mut bad_session = frame.clone();
+        bad_session[6] ^= 1;
+        assert!(srv.verify_v05(&bad_session).is_err());
+        let mut bad_dims = frame.clone();
+        bad_dims[8..10].copy_from_slice(&63_u16.to_le_bytes());
+        assert!(srv.verify_v05(&bad_dims).is_err());
+        let mut bad_epoch = frame.clone();
+        let epoch_seq = u64::from_le_bytes(frame[12..20].try_into().unwrap());
+        bad_epoch[12..20].copy_from_slice(&(epoch_seq ^ (1u64 << 48)).to_le_bytes());
+        assert!(srv.verify_v05(&bad_epoch).is_err());
+        let mut bad_basis = frame.clone();
+        bad_basis[20] ^= 1;
+        assert!(srv.verify_v05(&bad_basis).is_err());
+        let mut zero_seq = frame.clone();
+        zero_seq[12..20].copy_from_slice(&0u64.to_le_bytes());
+        assert!(srv.verify_v05(&zero_seq).is_err());
         assert_eq!(
             snapshot,
             (
