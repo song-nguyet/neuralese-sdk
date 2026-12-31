@@ -46,15 +46,19 @@ All parameters are pinned in code (no implicit library defaults are relied on in
 
 ### 3.1 Header
 
-The absorbed header has `44` field elements:
+The absorbed header has `46` field elements:
 
 ```text
 [0]        len(domain) = 27
 [1..28]    UTF-8 bytes of "NTPv0.5-Poseidon2-Commit-v1" as field elements
-[28..44]   context limbs, in this order:
-             session_id (u16), basis_id (u64), epoch (u16), seq (u64)
-           each integer split into four 15-bit little-endian limbs:
-             (value >> (15 * i)) & 0x7fff, i = 0..3
+[28..46]   context limbs, in this order:
+             session_id (u16): 4 limbs
+             basis_id   (u64): 5 limbs
+             epoch      (u16): 4 limbs
+             seq        (u64): 5 limbs
+           each integer split into 15-bit little-endian limbs:
+             (value >> (15 * i)) & 0x7fff
+           u64 fields use 5 limbs so all 64 bits are absorbed (top limb carries bits 60..63).
 ```
 
 ### 3.2 Absorption schedule
@@ -65,8 +69,8 @@ The fixed schedule uses `25` permutations of the width-16 state (starting from a
 | :--- | :--- |
 | `0` | header `[0..15]` |
 | `1` | header `[15..30]` |
-| `2` | header `[30..44]` in lanes `0..13`; lane `14` is zero |
-| `3` | coordinate 0's four limbs in lanes `0..3`; lanes `4..14` zero |
+| `2` | header `[30..45]` in lanes `0..14` |
+| `3` | coordinate 0's four limbs in lanes `0..3`; lane `14` is header `[45]`; lanes `4..13` zero |
 | `4..24` | for `g = block - 4`, coordinates `1 + 3g`, `2 + 3g`, `3 + 3g` as 12 limbs in lanes `0..11`; lanes `12..14` zero |
 
 Thus coordinates `0..63` are absorbed exactly once and all unused lanes are fixed zero.
@@ -144,18 +148,18 @@ vector[i] = (i - 32) * 1024 * 2^-28     for i = 0..63
 Expected commitment words (BabyBear, decimal):
 
 ```text
-[995154067, 1833910189, 174209907, 923314192, 664731423, 1143688679, 1573223995, 912726468]
+[1850592844, 1475766099, 117874581, 959453231, 1469550341, 1925414000, 906445514, 1491544567]
 ```
 
 Expected commitment bytes (little-endian words):
 
 ```text
-93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736
+4cce4d6e5367f657959f06072f183039058f9757707cc372ca420736f729e758
 ```
 
 Proof verification for this vector must return `Ok(())` (the randomized proof bytes are not pinned). This vector is asserted by the Rust test `ntp_v05::tests::v05_conformance_vector_matches_documented_commitment` and independently reproduced bit-for-bit by `python/neuralese_sdk/ntp05.py` (`tests/test_ntp05_commitment.py`). The Python stdlib module implements canonical encoding, the 25-block Poseidon2 absorption schedule, commitment bytes, bounded frame-header parsing, and AEAD frame pack/verify helpers with an explicit proof-verification callback; STARK proof verification remains in Rust.
 
-The frozen v0.5 interop corpus lives in `spec/ntp05_interop/vectors_v1.json` with hash manifest `manifest_v1.json`. It freezes canonical boundary/rejection vectors, commitment vectors, frame-header accept/reject cases, a deterministic cross-language AEAD frame vector (`v05_frame_aead_roundtrip`), and a proof-vector result checked by the Rust Plonky3 test `ntp05_frozen_interop_corpus_cross_language`. The Python runner is `python/neuralese_sdk/ntp05_interop.py` / `scripts/run_ntp05_interop_conformance.py` and verifies the manifest hashes, all 15 Python-side vectors, and that proof-vector commitments match; the Rust test builds the same AEAD frame byte-for-byte and proves/verifies the frozen proof vector.
+The frozen v0.5 interop corpus lives in `spec/ntp05_interop/vectors_v1.json` with hash manifest `manifest_v1.json`. It freezes canonical boundary/rejection vectors, commitment vectors, frame-header accept/reject cases, a deterministic cross-language AEAD frame vector (`v05_frame_aead_roundtrip`), and a proof-vector result checked by the Rust Plonky3 test `ntp05_frozen_interop_corpus_cross_language`. The Python runner is `python/neuralese_sdk/ntp05_interop.py` / `scripts/run_ntp05_interop_conformance.py` and verifies the manifest hashes, all 16 Python-side vectors, and that proof-vector commitments match; the Rust test builds the same AEAD frame byte-for-byte and proves/verifies the frozen proof vector.
 
 ## 8. Measured cost
 

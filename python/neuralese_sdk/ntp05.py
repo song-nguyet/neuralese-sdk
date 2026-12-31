@@ -34,7 +34,7 @@ NTP05_COORDS = 64
 NTP05_POSEIDON2_WIDTH = 16
 NTP05_SPONGE_BLOCKS = 25
 NTP05_COMMIT_DOMAIN = b"NTPv0.5-Poseidon2-Commit-v1"
-NTP05_HEADER_LEN = 1 + len(NTP05_COMMIT_DOMAIN) + 16
+NTP05_HEADER_LEN = 1 + len(NTP05_COMMIT_DOMAIN) + 18
 
 BABYBEAR_PRIME = 0x78000001
 COORD_SCALE_BITS = 28
@@ -234,8 +234,13 @@ def ntp05_header(context: Ntp05Context) -> Tuple[int, ...]:
         raise ValueError("seq out of u64 range")
     out = [len(NTP05_COMMIT_DOMAIN)]
     out.extend(NTP05_COMMIT_DOMAIN)
-    for value in (context.session_id, context.basis_id, context.epoch, context.seq):
-        for limb in range(4):
+    for value, limb_count in (
+        (context.session_id, 4),
+        (context.basis_id, 5),
+        (context.epoch, 4),
+        (context.seq, 5),
+    ):
+        for limb in range(limb_count):
             out.append((value >> (15 * limb)) & 0x7FFF)
     assert len(out) == NTP05_HEADER_LEN
     return tuple(out)
@@ -251,8 +256,8 @@ def ntp05_absorb_blocks(
     for lane in range(15):
         blocks[0][lane] = header[lane]
         blocks[1][lane] = header[15 + lane]
-    for lane in range(30, NTP05_HEADER_LEN):
-        blocks[2][lane - 30] = header[lane]
+        blocks[2][lane] = header[30 + lane]
+    blocks[3][14] = header[45]
     for limb, value in enumerate(coordinate_limbs(words[0])):
         blocks[3][limb] = limb_field(value)
     for index in range(21):

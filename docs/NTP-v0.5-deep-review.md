@@ -63,8 +63,8 @@ The circuit trace is 1024 rows (32 blocks × 32 rows) and 194 main columns. The 
 ### 4.1 State and sponge schedule
 
 - Reference schedule: 25 blocks, each absorbs 15 lanes into `state[0..15]` and preserves capacity `state[15]`.
-- Block 0/1/2 absorb the 44-element header (domain length + 27-byte domain + 16 context limbs); block 2 lane 14 is fixed zero.
-- Block 3 absorbs coordinate 0's four limbs in lanes 0..3; lanes 4..14 are fixed zero.
+- Block 0/1/2 absorb header `[0..45]`; block 3 lane 14 absorbs header `[45]`. The 46-element header is domain length + 27-byte domain + 18 context limbs: u16 fields use 4×15-bit limbs and u64 fields use 5×15-bit limbs so all 64 bits of `basis_id`/`seq` are bound (5×15=75 bits covers bits 0..63).
+- Block 3 absorbs coordinate 0's four limbs in lanes 0..3, header lane `[45]` in lane 14, and fixed zeros in lanes 4..13.
 - Blocks 4..24 absorb coordinates `1 + 3g`, `2 + 3g`, `3 + 3g` for `g = block - 4` in lanes 0..11; lanes 12..14 are fixed zero.
 
 AIR constraints:
@@ -158,8 +158,8 @@ The Rust test `ntp05_frozen_interop_corpus_cross_language` builds the same AEAD 
 
 Conformance vector (`session_id=0xC6A2`, `basis_id=0x46275B69C8950CB6`, `epoch=3`, `seq=9`, vector `(i-32)*1024*2^-28`):
 
-- Commitment words: `[995154067, 1833910189, 174209907, 923314192, 664731423, 1143688679, 1573223995, 912726468]`
-- Commitment hex: `93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736`
+- Commitment words: `[1850592844, 1475766099, 117874581, 959453231, 1469550341, 1925414000, 906445514, 1491544567]`
+- Commitment hex: `4cce4d6e5367f657959f06072f183039058f9757707cc372ca420736f729e758`
 - Proof size: ~97–101 KB (`N5B1`), cap 256 KiB.
 - Debug test build on `aarch64-linux-android`, Rust `1.100.0`: prove ~9.6 s, verify ~134 ms.
 - Release test build same host: prove ~165 ms, verify ~4.5 ms.

@@ -90,19 +90,19 @@ class TestNtp05Commitment(unittest.TestCase):
         self.assertEqual(
             ntp05_commitment_words(vector, ctx),
             (
-                995154067,
-                1833910189,
-                174209907,
-                923314192,
-                664731423,
-                1143688679,
-                1573223995,
-                912726468,
+                1850592844,
+                1475766099,
+                117874581,
+                959453231,
+                1469550341,
+                1925414000,
+                906445514,
+                1491544567,
             ),
         )
         self.assertEqual(
             commitment_hex(vector, ctx),
-            "93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736",
+            "4cce4d6e5367f657959f06072f183039058f9757707cc372ca420736f729e758",
         )
         self.assertEqual(len(ntp05_commitment(vector, ctx)), 32)
 
@@ -113,8 +113,10 @@ class TestNtp05Commitment(unittest.TestCase):
         for altered in (
             Ntp05Context(ctx.session_id ^ 1, ctx.basis_id, ctx.epoch, ctx.seq),
             Ntp05Context(ctx.session_id, ctx.basis_id ^ 1, ctx.epoch, ctx.seq),
+            Ntp05Context(ctx.session_id, ctx.basis_id ^ (1 << 63), ctx.epoch, ctx.seq),
             Ntp05Context(ctx.session_id, ctx.basis_id, ctx.epoch ^ 1, ctx.seq),
             Ntp05Context(ctx.session_id, ctx.basis_id, ctx.epoch, ctx.seq ^ 1),
+            Ntp05Context(ctx.session_id, ctx.basis_id, ctx.epoch, ctx.seq ^ (1 << 63)),
         ):
             self.assertNotEqual(base, ntp05_commitment_words(vector, altered))
         for index in range(64):
@@ -126,14 +128,14 @@ class TestNtp05Commitment(unittest.TestCase):
         ctx = self.context()
         header = ntp05_header(ctx)
         self.assertEqual(len(header), NTP05_HEADER_LEN)
-        self.assertEqual(NTP05_HEADER_LEN, 44)
+        self.assertEqual(NTP05_HEADER_LEN, 46)
         self.assertEqual(header[0], 27)
         self.assertEqual(bytes(header[1:28]), b"NTPv0.5-Poseidon2-Commit-v1")
         blocks = ntp05_absorb_blocks(canonical_words(self.vector()), ctx)
         self.assertEqual(len(blocks), NTP05_SPONGE_BLOCKS)
         self.assertTrue(all(len(block) == 15 for block in blocks))
-        self.assertTrue(all(value == 0 for value in blocks[2][14:]))
-        self.assertTrue(all(value == 0 for value in blocks[3][4:]))
+        self.assertEqual(blocks[3][14], header[45])
+        self.assertTrue(all(value == 0 for value in blocks[3][4:14]))
         for block in blocks[4:]:
             self.assertTrue(all(value == 0 for value in block[12:]))
 
