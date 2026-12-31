@@ -1239,10 +1239,19 @@ fn parse_commitment(bytes: &[u8]) -> Result<Commitment, String> {
     Ok(commitment)
 }
 
+/// Public fields returned by an offline v0.5 frame proof verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ntp05PublicFrame {
+    pub version: u8,
+    pub flags: u8,
+    pub context: Ntp05Context,
+    pub commitment: Commitment,
+    pub proof_len: usize,
+}
+
 /// Parses a v0.5 frame's public header and verifies its proof without touching AEAD or replay
-/// state. Used by the pack endpoint to report `proof_verified` honestly. The domain check is
-/// bounded before any proof allocation.
-pub fn verify_v05_frame_proof(frame: &[u8]) -> Result<(), String> {
+/// state. The domain check is bounded before any proof allocation.
+pub fn verify_v05_frame_public(frame: &[u8]) -> Result<Ntp05PublicFrame, String> {
     if frame.len() < NTP05_FRAME_HEADER_LEN + NTP05_TRAILER_LEN {
         return Err("NTP v0.5 frame too short".to_string());
     }
@@ -1256,14 +1265,27 @@ pub fn verify_v05_frame_proof(frame: &[u8]) -> Result<(), String> {
         ));
     }
     let session_id = u16::from_le_bytes([frame[6], frame[7]]);
+    let boundary_dim = u16::from_le_bytes([frame[8], frame[9]]);
+    let bulk_ir_dim = u16::from_le_bytes([frame[10], frame[11]]);
+    if (boundary_dim, bulk_ir_dim) != (64, 4) {
+        return Err(format!(
+            "NTP v0.5 dimension mismatch ({boundary_dim}, {bulk_ir_dim})"
+        ));
+    }
     let (epoch, seq) = unpack_epoch_seq(u64::from_le_bytes([
         frame[12], frame[13], frame[14], frame[15], frame[16], frame[17], frame[18], frame[19],
     ]));
+    if seq == 0 {
+        return Err("NTP v0.5 seq=0 is invalid".to_string());
+    }
     let basis_id = u64::from_le_bytes([
         frame[20], frame[21], frame[22], frame[23], frame[24], frame[25], frame[26], frame[27],
     ]);
     let commitment = parse_commitment(&frame[28..60])?;
     let proof_len = u32::from_le_bytes([frame[60], frame[61], frame[62], frame[63]]) as usize;
+    if proof_len == 0 {
+        return Err("v0.5 proof is empty".to_string());
+    }
     if proof_len > MAX_NTP05_PROOF_BYTES {
         return Err(format!(
             "v0.5 proof length {proof_len} exceeds the {MAX_NTP05_PROOF_BYTES}-byte cap"
@@ -1285,7 +1307,19 @@ pub fn verify_v05_frame_proof(frame: &[u8]) -> Result<(), String> {
         epoch,
         seq,
     };
-    verify_opening(&commitment, &context, &proof)
+    verify_opening(&commitment, &context, &proof)?;
+    Ok(Ntp05PublicFrame {
+        version: NTP05_WIRE_VERSION,
+        flags: NTP05_FLAGS,
+        context,
+        commitment,
+        proof_len,
+    })
+}
+
+/// Verify only the public opening proof and framing of a v0.5 frame (no AEAD/replay state).
+pub fn verify_v05_frame_proof(frame: &[u8]) -> Result<(), String> {
+    verify_v05_frame_public(frame).map(|_| ())
 }
 
 fn seal_v05_frame_with_proof(
@@ -1944,6 +1978,10 @@ mod tests {
             )
         );
 
+        let public = verify_v05_frame_public(&frame).expect("offline public frame proof");
+        assert_eq!(public.context.session_id, cli.session_id);
+        assert_eq!(public.flags, NTP05_FLAGS);
+        assert_eq!(public.proof_len, proof_len);
         let unpacked = srv.verify_v05(&frame).expect("verify v0.5");
         let expected_context = Ntp05Context {
             session_id: cli.session_id,
