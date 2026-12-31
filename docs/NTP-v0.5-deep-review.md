@@ -170,6 +170,7 @@ Additional hardening tests:
 - `opening_config_is_hiding_and_zk` asserts `HidingFriPcs::ZK`, `StarkConfig::is_zk() == 1`, minimum random codewords for extension-field batching, and pinned AIR width/periodic-column shape.
 - `decoders_reject_random_bytes_without_panic_or_state_change` feeds deterministic random bytes across proof/frame lengths and confirms rejection with replay state untouched.
 - Python `test_fuzz_frame_parser_and_verifier_never_crash_or_mutate` fuzzes parser/verifier inputs and single-bit frame mutations.
+- `test_ntp05_live_tcp_handshake_pack_verify_replay_tamper` runs the real proxy listener over loopback TCP: X25519 handshake, c_confirm, `ntp05-pack` (client verifies S2C), `ntp05-verify-unpack` (C2S accepted), replay rejected with 400, tampered commitment rejected with 400, and server replay state unchanged by failures.
 
 Commands:
 
