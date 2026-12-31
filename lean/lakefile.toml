@@ -1,5 +1,5 @@
 name = "neuralese-lean-neuralese_sdk"
-version = "1.0.0"
+version = "1.1.0"
 defaultTargets = ["NeuraleseVerify"]
 [[lean_lib]]
 name = "NeuraleseVerify"
