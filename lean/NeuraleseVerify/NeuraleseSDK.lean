@@ -1,4 +1,7 @@
 import NeuraleseVerify.Basic
+import NeuraleseVerify.PocketLab
+
+open Neuralese.PocketLab
 
 /-!
 # Neuralese-SDK — NTP wire frames, byte layout and authenticated test vector
@@ -118,4 +121,10 @@ theorem specV01_tamper_rejected :
 /-- NTP v0.4 adds X25519 with wire byte `0x05` and stays 76 bytes. -/
 theorem ntp_v04_wire_version : (0x05 : Nat) = 5 := by decide
 
+end Neuralese.SDK
+
+namespace Neuralese.SDK
+theorem sdk_v02_frame_header : headerOk 0x03 vecV02 = true := vecV02_valid
+theorem sdk_v03_frame_header : headerOk 0x04 vecV03 = true := vecV03_valid
+theorem sdk_v04_frame_header : headerOk 0x05 vecV04 = true := vecV04_valid
 end Neuralese.SDK
