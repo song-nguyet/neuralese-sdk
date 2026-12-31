@@ -2123,4 +2123,23 @@ mod tests {
         assert!(verify_with_config(&cfg, commitment, &c, &fake_magic).is_err());
     }
 
+
+    #[test]
+    fn header_uses_five_limbs_for_full_u64_context() {
+        let c = context(0xFFFF, u64::MAX, 0xFFFF, u64::MAX);
+        let header = ntp05_header(&c);
+        assert_eq!(header.len(), NTP05_HEADER_LEN);
+        assert_eq!(header.len(), 46);
+        // domain is [0] + 27 bytes; session limbs at 28..32, basis 32..37,
+        // epoch 37..41, seq 41..46.
+        assert_eq!(
+            header[32..37],
+            [BabyBear::new(0x7FFF), BabyBear::new(0x7FFF), BabyBear::new(0x7FFF), BabyBear::new(0x7FFF), BabyBear::new(0x000F)]
+        );
+        assert_eq!(
+            header[41..46],
+            [BabyBear::new(0x7FFF), BabyBear::new(0x7FFF), BabyBear::new(0x7FFF), BabyBear::new(0x7FFF), BabyBear::new(0x000F)]
+        );
+    }
+
 }

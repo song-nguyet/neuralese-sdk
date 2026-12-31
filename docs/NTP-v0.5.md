@@ -177,6 +177,15 @@ These are research measurements, not a performance guarantee or production bench
 - v0.5 is opt-in via `pack_v05` / `verify_v05` and `/v2/ntp05-*`. A v0.5 verifier rejects `0x05` frames (and vice versa); there is no silent downgrade from a requested v0.5 exchange.
 - `NTP-v0.4.md` §6 now records that v0.4's `phase_commit` is authenticated metadata and does not prove an opening of the hidden vector; v0.5 closes that specific gap with the narrower statement in §1 above.
 
+## 9.1 Draft revision history
+
+NTP v0.5 is a draft research protocol; commitments and proof bytes are not compatible across draft revisions.
+
+- **2026-12-31 — full-u64 context binding.** The initial draft split every context field into four 15-bit limbs, which dropped the top four bits of `basis_id` and `seq`. The header now uses 4 limbs for `session_id`/`epoch`, 5 limbs for `basis_id`/`seq`, and 46 header elements in total. All earlier v0.5 commitment vectors and proofs are invalid.
+- **2026-12-31 — strict flags.** The verifier requires exactly `NTP05_FLAGS = 0x1e`; extra bits such as `FLAG_SSPJ` are rejected.
+- **2026-12-30 — strict proof envelopes.** `N5B1` uses bincode + DEFLATE with bounded expansion and rejects trailing compressed/bincode bytes; legacy `N5Z1`/raw JSON are decode-only compatibility paths.
+- **2026-12-30 — security budget.** FRI query count is 40 with 16-bit query grinding (~96-bit simple heuristic), proof ~114–117 KB under the 256 KiB cap.
+
 ## 10. Known limits
 
 1. No claim is made about SSPJ sanitization, data provenance, or the derivation of the encrypted MERA payload from the hidden coordinates.
