@@ -1187,8 +1187,8 @@ pub fn verify_opening(
 
 use crate::decalogy_ext::mera_isometric_compress_16x;
 use crate::ntp2_protocol::{
-    FLAG_LINDBLAD, FLAG_MERA_16X, FLAG_RESERVED_MASK, FLAG_SPLIT_PRIVACY, FLAG_TOPOS_SHEAF,
-    NTP2_MAGIC,
+    FLAG_LINDBLAD, FLAG_MERA_16X, FLAG_RESERVED_MASK, FLAG_SPLIT_PRIVACY, FLAG_SSPJ,
+    FLAG_TOPOS_SHEAF, NTP2_MAGIC,
 };
 use crate::ntp_v03::{chacha20_poly1305_open, chacha20_poly1305_seal};
 use crate::ntp_v04::{
@@ -1248,8 +1248,11 @@ pub fn verify_v05_frame_proof(frame: &[u8]) -> Result<(), String> {
     if frame[0..4] != NTP2_MAGIC || frame[4] != NTP05_WIRE_VERSION {
         return Err("NTP v0.5 frame header/version mismatch".to_string());
     }
-    if (frame[5] & NTP05_FLAGS) != NTP05_FLAGS || (frame[5] & FLAG_RESERVED_MASK) != 0 {
-        return Err("NTP v0.5 frame flags mismatch".to_string());
+    if frame[5] != NTP05_FLAGS {
+        return Err(format!(
+            "NTP v0.5 frame flags mismatch: got 0x{:02x}, expected 0x{NTP05_FLAGS:02x}",
+            frame[5]
+        ));
     }
     let session_id = u16::from_le_bytes([frame[6], frame[7]]);
     let (epoch, seq) = unpack_epoch_seq(u64::from_le_bytes([
@@ -1381,6 +1384,11 @@ impl Ntp04Session {
         }
         if (flags & FLAG_MERA_16X) == 0 {
             return Err("NTP v0.5 missing required FLAG_MERA_16X (0x04)".to_string());
+        }
+        if flags != NTP05_FLAGS {
+            return Err(format!(
+                "NTP v0.5 flags mismatch: got 0x{flags:02x}, expected 0x{NTP05_FLAGS:02x}"
+            ));
         }
         let session_id = u16::from_le_bytes([frame[6], frame[7]]);
         if session_id != self.session_id {
@@ -1904,6 +1912,9 @@ mod tests {
         let mut missing_mera = frame.clone();
         missing_mera[5] &= !FLAG_MERA_16X;
         assert!(srv.verify_v05(&missing_mera).is_err());
+        let mut extra_sspj = frame.clone();
+        extra_sspj[5] |= FLAG_SSPJ;
+        assert!(srv.verify_v05(&extra_sspj).is_err());
         let mut bad_session = frame.clone();
         bad_session[6] ^= 1;
         assert!(srv.verify_v05(&bad_session).is_err());

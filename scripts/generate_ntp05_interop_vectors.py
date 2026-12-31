@@ -132,6 +132,7 @@ def main() -> None:
     add_bad("v05_frame_bad_magic", lambda b: b.__setitem__(0, 0))
     add_bad("v05_frame_reserved_flag", lambda b: b.__setitem__(5, b[5] | 0x20))
     add_bad("v05_frame_missing_mera", lambda b: b.__setitem__(5, 0))
+    add_bad("v05_frame_extra_sspj_flag", lambda b: b.__setitem__(5, b[5] | 0x01))
     add_bad("v05_frame_bad_dims", lambda b: b.__setitem__(slice(8, 10), struct.pack("<H", 63)))
     add_bad("v05_frame_noncanonical_commitment", lambda b: struct.pack_into("<I", b, 28, 0x78000001))
     add_bad("v05_frame_proof_over_cap", lambda b: struct.pack_into("<I", b, 60, NTP05_MAX_PROOF_BYTES + 1))

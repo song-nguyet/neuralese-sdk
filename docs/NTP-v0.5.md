@@ -99,7 +99,7 @@ The v0.5 frame is variable length; `proof_len` is `u32` little-endian and must s
 | :--- | ---: | :--- |
 | `0..4` | 4 | magic `NTP2` |
 | `4` | 1 | wire version `0x06` |
-| `5` | 1 | flags `NTP05_FLAGS = 0x1e` (`LINDBLAD | MERA_16X | TOPOS_SHEAF | SPLIT_PRIVACY`; `FLAG_SSPJ=0x01` is not set) |
+| `5` | 1 | flags `NTP05_FLAGS = 0x1e` (`LINDBLAD | MERA_16X | TOPOS_SHEAF | SPLIT_PRIVACY`; `FLAG_SSPJ=0x01` is not set and any other flag value is rejected) |
 | `6..8` | 2 | `session_id` (`u16` LE) |
 | `8..10` | 2 | `boundary_dim = 64` (`u16` LE) |
 | `10..12` | 2 | `bulk_ir_dim = 4` (`u16` LE) |

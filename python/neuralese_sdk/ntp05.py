@@ -302,6 +302,10 @@ def parse_frame_header(frame: bytes) -> Ntp05FrameHeader:
         raise ValueError(f"NTP v0.5 reserved flag bits non-zero: 0x{flags:02x}")
     if not (flags & FLAG_MERA_16X):
         raise ValueError("NTP v0.5 missing required FLAG_MERA_16X (0x04)")
+    if flags != NTP05_FLAGS:
+        raise ValueError(
+            f"NTP v0.5 flags mismatch: got 0x{flags:02x}, expected 0x{NTP05_FLAGS:02x}"
+        )
     session_id, boundary_dim, bulk_ir_dim, epoch_seq, basis_id = struct.unpack_from(
         "<HHHQ Q".replace(" ", ""), frame, 6
     )
