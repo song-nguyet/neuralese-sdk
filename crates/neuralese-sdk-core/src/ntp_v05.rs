@@ -54,8 +54,9 @@ pub const NTP05_COORD_MAX: f64 = 4.0;
 pub const NTP05_COMMIT_DOMAIN: &[u8] = b"NTPv0.5-Poseidon2-Commit-v1";
 
 /// Number of fixed field elements absorbed before the coordinate limbs:
-/// `len(domain) || domain || 4 context fields * 4 15-bit limbs`.
-pub const NTP05_HEADER_LEN: usize = 1 + NTP05_COMMIT_DOMAIN.len() + 16;
+/// `len(domain) || domain || context limbs`, where u16 fields use 4 15-bit limbs and u64
+/// fields use 5 15-bit limbs (enough for all 64 bits): 4 + 5 + 4 + 5 = 18 context limbs.
+pub const NTP05_HEADER_LEN: usize = 1 + NTP05_COMMIT_DOMAIN.len() + 18;
 
 /// Number of sponge permutations in a v0.5 commitment.
 ///
@@ -132,17 +133,18 @@ pub fn ntp05_header(context: &Ntp05Context) -> [BabyBear; NTP05_HEADER_LEN] {
         *slot = BabyBear::new(byte as u32);
     }
     let mut offset = 1 + NTP05_COMMIT_DOMAIN.len();
-    for integer in [
-        context.session_id as u64,
-        context.basis_id,
-        context.epoch as u64,
-        context.seq,
+    for (integer, limb_count) in [
+        (context.session_id as u64, 4usize),
+        (context.basis_id, 5usize),
+        (context.epoch as u64, 4usize),
+        (context.seq, 5usize),
     ] {
-        for limb in 0..4 {
+        for limb in 0..limb_count {
             header[offset] = BabyBear::new(((integer >> (15 * limb)) & 0x7FFF) as u32);
             offset += 1;
         }
     }
+    assert_eq!(offset, NTP05_HEADER_LEN);
     header
 }
 
@@ -171,10 +173,9 @@ pub fn ntp05_absorb_blocks(
     for lane in 0..15 {
         blocks[0][lane] = header[lane];
         blocks[1][lane] = header[15 + lane];
+        blocks[2][lane] = header[30 + lane];
     }
-    for lane in 30..NTP05_HEADER_LEN {
-        blocks[2][lane - 30] = header[lane];
-    }
+    blocks[3][14] = header[45];
     for (limb, value) in coordinate_limbs(words[0]).into_iter().enumerate() {
         blocks[3][limb] = limb_field(value);
     }
@@ -798,13 +799,12 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
         }
         {
             let mut start = builder.when(p[SEL_BLOCK2_START].clone());
-            for lane in 0..NTP05_HEADER_LEN - 30 {
+            for lane in 0..15 {
                 start.assert_eq(
                     absorb[lane].clone(),
                     AB::Expr::from(self.header[30 + lane]),
                 );
             }
-            start.assert_eq(absorb[14].clone(), zero.clone());
         }
         {
             let mut start = builder.when(p[SEL_BLOCK3_START].clone());
@@ -814,9 +814,10 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
                     limb_expr_from_bits::<AB>(&bits, 0, limb),
                 );
             }
-            for lane in 4..15 {
+            for lane in 4..14 {
                 start.assert_eq(absorb[lane].clone(), zero.clone());
             }
+            start.assert_eq(absorb[14].clone(), AB::Expr::from(self.header[45]));
         }
         {
             let mut start = builder.when(p[SEL_COORD_START].clone());
@@ -1564,8 +1565,10 @@ mod tests {
         let variants = [
             context(c.session_id ^ 1, c.basis_id, c.epoch, c.seq),
             context(c.session_id, c.basis_id ^ 1, c.epoch, c.seq),
+            context(c.session_id, c.basis_id ^ (1u64 << 63), c.epoch, c.seq),
             context(c.session_id, c.basis_id, c.epoch ^ 1, c.seq),
             context(c.session_id, c.basis_id, c.epoch, c.seq ^ 1),
+            context(c.session_id, c.basis_id, c.epoch, c.seq ^ (1u64 << 63)),
         ];
         for altered in variants {
             assert_ne!(base, ntp05_commitment(&vector, &altered).unwrap());
@@ -1818,11 +1821,11 @@ mod tests {
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(
             commitment,
-            [995154067, 1833910189, 174209907, 923314192, 664731423, 1143688679, 1573223995, 912726468]
+            [1850592844, 1475766099, 117874581, 959453231, 1469550341, 1925414000, 906445514, 1491544567]
         );
         assert_eq!(
             hex,
-            "93d8503bad3f4f6d733b620a10a808371fff9e27e74d2b443b7ec55dc4196736"
+            "4cce4d6e5367f657959f06072f183039058f9757707cc372ca420736f729e758"
         );
         let (proved_commitment, proof) = prove_opening(&vector, &c).expect("conformance prove");
         assert_eq!(proved_commitment, commitment);
