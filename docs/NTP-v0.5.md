@@ -1,6 +1,6 @@
 # NTP Frame v0.5 — zero-knowledge phase commitment (`wire version 0x06`)
 
-> **Status:** draft research extension (`neuralese-sdk` `v4.2.0`, 2026-12-30) · **Magic:** `NTP2` · **Wire version:** `0x06` · **Frame length:** `96 + proof_len` bytes (proof capped at 256 KiB; measured ~97–101 KB on the conformance vector)
+> **Status:** draft research extension (`neuralese-sdk` `v4.2.0`, 2026-12-30) · **Magic:** `NTP2` · **Wire version:** `0x06` · **Frame length:** `96 + proof_len` bytes (proof capped at 256 KiB; measured ~114–117 KB on the conformance vector)
 > **Backend:** Plonky3 `0.8.0` (`p3-uni-stark`, `p3-fri::HidingFriPcs`, `p3-merkle-tree::MerkleTreeHidingMmcs`; dual-licensed MIT OR Apache-2.0)
 > **Implementations:** Rust `crates/neuralese-sdk-core/src/ntp_v05.rs` (core proof/commitment/frame) and the explicit proxy routes in `http_proxy.rs`; independent pure-Python stdlib canonical encoding, Poseidon2 commitment, bounded frame-header parser, and AEAD frame pack/verify helpers (proof verification delegated to a callback) in `python/neuralese_sdk/ntp05.py`
 > **Deep review:** [`NTP-v0.5-deep-review.md`](./NTP-v0.5-deep-review.md) (constraint map, adversarial model, resource bounds, residual risks)
@@ -89,7 +89,7 @@ Circuit shape and parameters are pinned as follows:
   - Sponge chaining is enforced at block boundaries; the public commitment is checked against the final state row.
 - S-box degree is decomposed into four degree-2 constraints (`u^2`, `u^3`, `u^6`, `u^7`) so the quotient degree stays low; canonical coordinate bit/range checks are degree 2.
 - Periodic public selectors choose the round, block start, idle state, and block end. No selector is witness-controlled.
-- Hiding-FRI parameters: `log_blowup = 2`, `log_final_poly_len = 0`, `max_log_arity = 1`, `num_queries = 32`, `query_proof_of_work_bits = 16`, `batch_proof_of_work_bits = 0`, `commit_proof_of_work_bits = 0`, `GATE_NUM_RANDOM_CODEWORDS = 4` (minimum required by Plonky3's hiding budget). With `log_blowup=2` and 32 queries plus 16 bits of query grinding, the simple conjectured query-soundness budget is roughly `32*2 + 16 = 80` bits; this is still a draft research parameter set, not an audited production security level.
+- Hiding-FRI parameters: `log_blowup = 2`, `log_final_poly_len = 0`, `max_log_arity = 1`, `num_queries = 40`, `query_proof_of_work_bits = 16`, `batch_proof_of_work_bits = 0`, `commit_proof_of_work_bits = 0`, `GATE_NUM_RANDOM_CODEWORDS = 4` (minimum required by Plonky3's hiding budget). With `log_blowup=2` and 40 queries plus 16 bits of query grinding, the simple conjectured query-soundness budget is roughly `40*2 + 16 = 96` bits; this is still a draft research parameter set, not an audited production security level.
 - The proof is serialized as a compact binary `bincode` encoding of `p3_uni_stark::Proof<OpeningConfig>`, then wrapped in the `N5B1` wire envelope: 4-byte magic `N5B1` followed by raw DEFLATE compression of that binary proof. The wire proof is **not deterministic** because hiding masks, Merkle salts, and proof-of-work witnesses use fresh OS randomness at proving time. Decompression is bounded to `MAX_NTP05_DECODED_PROOF_BYTES = 1024 * 1024` bytes before deserialization. Legacy `N5Z1` compressed-JSON and uncompressed JSON proof blobs from earlier v0.5 drafts remain accepted by the verifier when they fit the wire cap; the encoder always emits `N5B1`. Deserialization happens only after the `proof_len` cap check; malformed, empty, truncated, trailing-byte, over-cap, or over-expanded proof bytes are rejected without panicking (bincode trailing bytes and trailing compressed bytes are rejected explicitly).
 - `MAX_NTP05_PROOF_BYTES = 256 * 1024 = 262144` bytes bounds the wire proof blob. `Ntp05Proof` enforces non-empty and `<= cap` on construction and on `verify_opening`.
 
@@ -165,11 +165,11 @@ The frozen v0.5 interop corpus lives in `spec/ntp05_interop/vectors_v1.json` wit
 
 Measured on 2026-12-30 on `aarch64-linux-android` (Termux, Rust `1.100.0`), **unoptimized debug test build**, on the conformance vector above:
 
-- serialized binary proof size: approximately **97–101 KB** (measured 96,857 bytes in the debug test build and 100,654 bytes in the release test build), well below the 256 KiB wire cap (proof bytes vary slightly with randomized masking values; the test enforces the cap on every generated proof and asserts it remains below half the cap);
-- debug test build: `prove_opening` ~**9.6 s**, `verify_opening` ~**134 ms**;
-- release test build: `prove_opening` ~**165 ms**, `verify_opening` ~**4.5 ms** (same aarch64 host; includes the 16-bit query-grinding check and bounded decompression).
+- serialized binary proof size: approximately **114–117 KB** (measured 116,799 bytes in the debug test build and 114,528 bytes in the release test build), well below the 256 KiB wire cap (proof bytes vary slightly with randomized masking values; the test enforces the cap on every generated proof and asserts it remains below 3/4 of the cap);
+- debug test build: `prove_opening` ~**13.7 s**, `verify_opening` ~**137 ms**;
+- release test build: `prove_opening` ~**152 ms**, `verify_opening` ~**4.7 ms** (same aarch64 host; includes the 16-bit query-grinding check and bounded decompression).
 
-These are research measurements, not a performance guarantee or production benchmark. A frame carrying this proof is roughly 97–101 KB (hex-encoded HTTP `frame_hex` is about 194–202 KB), still larger than the fixed 76-byte v0.4 frame; no compact fixed-size frame claim is made.
+These are research measurements, not a performance guarantee or production benchmark. A frame carrying this proof is roughly 114–117 KB (hex-encoded HTTP `frame_hex` is about 228–234 KB), still larger than the fixed 76-byte v0.4 frame; no compact fixed-size frame claim is made.
 
 ## 9. Compatibility and downgrade behavior
 

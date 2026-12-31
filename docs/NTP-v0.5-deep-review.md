@@ -160,10 +160,10 @@ Conformance vector (`session_id=0xC6A2`, `basis_id=0x46275B69C8950CB6`, `epoch=3
 
 - Commitment words: `[1850592844, 1475766099, 117874581, 959453231, 1469550341, 1925414000, 906445514, 1491544567]`
 - Commitment hex: `4cce4d6e5367f657959f06072f183039058f9757707cc372ca420736f729e758`
-- Proof size: ~97–101 KB (`N5B1`), cap 256 KiB.
-- Debug test build on `aarch64-linux-android`, Rust `1.100.0`: prove ~9.6 s, verify ~134 ms.
-- Release test build same host: prove ~165 ms, verify ~4.5 ms.
-- `neuralese-cli ntp05-bench` release run: ~96.6 KB proof / ~96.7 KB frame, ~210 ms prove+seal, ~5.9 ms verify+unpack; tamper/replay rejected.
+- Proof size: ~114–117 KB (`N5B1`), cap 256 KiB.
+- Debug test build on `aarch64-linux-android`, Rust `1.100.0`: prove ~13.7 s, verify ~137 ms.
+- Release test build same host: prove ~152 ms, verify ~4.7 ms.
+- `neuralese-cli ntp05-bench` release run: ~113.8 KB proof / ~113.9 KB frame, ~133 ms prove+seal, ~4.7 ms verify+unpack; tamper/replay rejected.
 
 Additional hardening tests:
 
@@ -182,7 +182,7 @@ cargo run --release -p neuralese-cli -- ntp05-bench
 
 ## 11. Residual risks and recommendations
 
-1. **Security budget is draft-grade.** `32 queries × log_blowup 2 + 16-bit grinding ≈ 80-bit` simple heuristic; increase parameters or obtain cryptanalysis before any deployment beyond research.
+1. **Security budget is draft-grade.** `40 queries × log_blowup 2 + 16-bit grinding ≈ 96-bit` simple heuristic; increase parameters or obtain cryptanalysis before any deployment beyond research.
 2. **No independent audit.** AIR/Poseidon2 constraints are verified by tests and native-permutation equivalence, not formal verification. An independent review of the AIR and Plonky3 version/pinning is recommended.
 3. **Legacy proof encodings.** `N5Z1`/raw JSON acceptance keeps compatibility with earlier drafts; future versions should remove legacy encodings if not needed.
 4. **Python cannot verify STARK proofs.** The Python AEAD path requires a trusted callback; do not represent Python-only checks as proof verification.
