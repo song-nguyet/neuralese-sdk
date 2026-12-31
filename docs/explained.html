@@ -4,7 +4,7 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <meta name="theme-color" content="#0d1426" />
-<meta name="description" content="Neuralese-SDK explained bilingually (EN/VI): NTP frames v0.1-v0.4 (52/76 bytes; v0.5 opt-in proof documented separately), SSPJ coordinate sanitization, Givens+Haar MERA bulk bottleneck, HMAC/AEAD/X25519 evolution, HKDF ratchet, phase commit, translator maps, logit lens — with independently measured numbers and honest weaknesses." />
+<meta name="description" content="Neuralese-SDK explained bilingually (EN/VI): NTP frames v0.1-v0.4 (52/76 bytes) and opt-in v0.5 Poseidon2 zero-knowledge proof (0x06), SSPJ coordinate sanitization, Givens+Haar MERA bulk bottleneck, HMAC/AEAD/X25519 evolution, HKDF ratchet, phase commit, translator maps, logit lens — with independently measured numbers and honest weaknesses." />
 <title>Neuralese-SDK Explained — Giải thích Neuralese-SDK (EN/VI)</title>
 <style>
   :root{--bg:#050811;--panel:#0d1426;--panel2:#141e38;--border:#25365e;--text:#eef4ff;--muted:#8fa5d4;--emerald:#34d399;--cyan:#38bdf8;--amber:#fbbf24;--coral:#f87171;--violet:#a78bfa}
@@ -52,6 +52,7 @@
     <li>Authentication evolution v0.1→v0.4 / Tiến hóa xác thực v0.1→v0.4</li>
     <li>HKDF, directional keys, epoch ratchet, replay / HKDF, khóa hai chiều, ratchet epoch, chống replay</li>
     <li>Phase commit &amp; witness: neither ZK nor attestation / Phase commit và witness: không ZK, không chứng thực</li>
+    <li>NTP v0.5 opt-in zero-knowledge opening proof / NTP v0.5 chứng minh mở commitment zero-knowledge tuỳ chọn</li>
     <li>Translator maps R1/R2/R3 / Bản đồ dịch translator R1/R2/R3</li>
     <li>Logit lens &amp; concept-mixture decomposition / Logit lens và phân rã hỗn hợp khái niệm</li>
     <li>Proxy, MCP, safetensors, WebGPU surface / Bề mặt proxy, MCP, safetensors, WebGPU</li>
@@ -157,6 +158,19 @@
 <div class="plain"><b>Nói dễ hiểu:</b> phase commit là dấu vân tay của một thành phần sóng duy nhất của tư duy — như nhận diện bài hát bằng nhịp của một nốt và âm lượng tổng. Witness là tờ khai nơi người gửi tích "tôi đã chạy đủ 10 lớp" và dấu niêm chỉ chứng minh tờ khai không bị sửa sau khi tích, không chứng minh các ô tích là thật.</div>
 <div class="formula">phase_commit = trunc₆₄(HMAC(k<sub>commit</sub>, Q(∠Σ<sub>k</sub> x<sub>k</sub>e<sup>2πik/64</sup>) ‖ Q(‖x‖)))</div>
 <p>Đại số tuyến tính đo được: ánh xạ x ↦ (Re, Im) của bin DFT 1 có hạng 2, <b>không gian nghiệm chiều 62</b> — một không gian 62 chiều các thay đổi lên tư duy giữ nguyên pha đã cam kết (ngoài lượng tử hóa norm). Nó là cam kết có khóa lên hai số vô hướng, hữu ích như thẻ nhất quán, vô giá trị như chứng minh nội dung. Tên cũ <code>zk_phase_tag</code>/<code>ntp1-zk://</code>, như chính README nay đã nói, không phải zero-knowledge. Tương tự witness là hằng số biên dịch (<code>0x03FF</code>, CHSH 14142, 729) mọi khung hợp lệ phải mang và mọi bên kiểm phải đòi: nó chứng thực tương thích dây, không gì về thực thi. Cả hai nay được ghi nhãn trung thực trong tài liệu; tài liệu cũ nào gọi chúng là chứng minh ZK hay chứng nhận 10 lớp đều sai.</p></div>
+</div></section>
+
+<section><h2>7.1 NTP v0.5 opt-in zero-knowledge opening proof / NTP v0.5 chứng minh mở commitment zero-knowledge tuỳ chọn</h2><div class="cols">
+<div><div class="lang">ENGLISH</div>
+<div class="plain"><b>In plain words:</b> v0.5 fixes the v0.4 phase-commit gap for a narrower, honest statement: the sender proves they know 64 fixed-point numbers that hash to the public Poseidon2 commitment and match the frame context — without revealing the numbers. It does not prove that those numbers came from SSPJ sanitization or that they produced the encrypted MERA payload.</div>
+<div class="formula">Poseidon2<sub>width 16</sub>(domain ‖ context limbs ‖ 64×4 signed byte limbs) = 32-byte commitment</div>
+<p>Coordinates are canonical on the 2<sup>-28</sup> grid in [-4,4] (u32 two's complement in [-2<sup>30</sup>,2<sup>30</sup>]; off-grid values are rejected, never rounded). The circuit is a 1024-row / 194-column AIR in Plonky3 0.8.0 over BabyBear with hiding FRI: 40 queries × log_blowup 2 + 16-bit grinding ≈ 96-bit simple heuristic. So the proof is a real protocol proof, not a hash tag, but the parameters and implementation are draft research, not audited production crypto.<br/><br/>
+The wire frame is variable length: 64-byte header (including 32-byte commitment and proof length), N5B1 proof blob (bincode + raw DEFLATE, capped at 256 KiB, bounded 1 MiB decode, strict trailing-byte rejection), then 16-byte AEAD ciphertext and 16-byte tag. Flags must be exactly 0x1e (SSPJ bit rejected). The verifier checks header/context, AEAD, finite payload, proof, then replay freshness before accept. Proof size is ~114–117 KB; a valid frame is much larger than 76-byte v0.4, and v0.4 remains unchanged and opt-in-preferred for fixed-size use.</p></div>
+<div class="vi"><div class="lang">TIẾNG VIỆT</div>
+<div class="plain"><b>Nói dễ hiểu:</b> v0.5 khép khoảng trống phase-commit của v0.4 bằng một phát biểu hẹp và trung thực hơn: người gửi chứng minh mình biết 64 số fixed-point băm ra commitment Poseidon2 công khai và khớp ngữ cảnh khung — mà không lộ các số đó. Nó không chứng minh các số đó đến từ SSPJ sanitization hay đã tạo ra payload MERA được mã hóa.</div>
+<div class="formula">Poseidon2<sub>width 16</sub>(domain ‖ context limbs ‖ 64×4 signed byte limbs) = commitment 32 byte</div>
+<p>Tọa độ canonical trên lưới 2<sup>-28</sup> trong [-4,4] (u32 hai phần bù trong [-2<sup>30</sup>,2<sup>30</sup>]; giá trị lệch lưới bị từ chối, không bao giờ làm tròn). Mạch là AIR 1024 hàng / 194 cột trong Plonky3 0.8.0 trên BabyBear với hiding FRI: 40 query × log_blowup 2 + 16 bit grinding ≈ heuristic đơn giản 96 bit. Vì vậy proof là chứng minh giao thức thật, không phải thẻ băm, nhưng tham số và cài đặt vẫn là nghiên cứu draft, chưa audit production.<br/><br/>
+Frame trên dây dài biến đổi: header 64 byte (gồm commitment 32 byte và độ dài proof), proof blob N5B1 (bincode + raw DEFLATE, cap 256 KiB, giải nén bounded 1 MiB, từ chối byte thừa nghiêm ngặt), rồi ciphertext AEAD 16 byte và tag 16 byte. Flags phải đúng 0x1e (bit SSPJ bị từ chối). Bên kiểm tra header/context, AEAD, payload hữu hạn, proof, rồi mới kiểm replay trước khi accept. Proof ~114–117 KB; frame hợp lệ lớn hơn nhiều so với v0.4 76 byte, và v0.4 giữ nguyên, vẫn ưu tiên cho nhu cầu frame cố định.</p></div>
 </div></section>
 
 <section><h2>8. Translator maps R1/R2/R3 / Bản đồ dịch translator R1/R2/R3</h2><div class="cols">
