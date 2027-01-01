@@ -9,6 +9,7 @@ pub mod ntp_v04;
 pub mod ntp_v05;
 pub mod ntp_v06;
 pub mod ntp_v07;
+pub mod ntp_v08;
 pub mod pq_hybrid;
 pub mod safetensors_runner;
 pub mod x25519;

@@ -353,6 +353,56 @@ fn run_ntp06_bench() -> Result<(), String> {
     Ok(())
 }
 
+fn run_ntp08_bench() -> Result<(), String> {
+    let a_priv_v = neuralese_sdk_core::ntp2_protocol::hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")?;
+    let b_priv_v = neuralese_sdk_core::ntp2_protocol::hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")?;
+    let mut ap = [0u8; 32]; ap.copy_from_slice(&a_priv_v);
+    let mut bp = [0u8; 32]; bp.copy_from_slice(&b_priv_v);
+    let a_pub = x25519_public_key(&ap);
+    let b_pub = x25519_public_key(&bp);
+    let (mut cli, tr_c) = Ntp04Session::from_handshake(Role::Client, &ap, &b_pub, &[0x11u8; 32], &[0x22u8; 32], DEFAULT_BASIS_DESCRIPTOR, b"NTPv0.8-Bench-PSK")?;
+    let (mut srv, tr_s) = Ntp04Session::from_handshake(Role::Server, &bp, &a_pub, &[0x11u8; 32], &[0x22u8; 32], DEFAULT_BASIS_DESCRIPTOR, b"NTPv0.8-Bench-PSK")?;
+    Ntp04Session::verify_peer_confirm(&tr_c.s_confirm, &tr_s.s_confirm)?;
+    Ntp04Session::verify_peer_confirm(&tr_s.c_confirm, &tr_c.c_confirm)?;
+    let mut vector = neuralese_sdk_core::ntp_v06::ntp06_canonical_sspj_vector();
+    for i in 0..32 {
+        vector[i] = (i as f64 - 16.0) * 0.03125;
+    }
+    let t0 = Instant::now();
+    let frame = cli.pack_v08(&vector)?;
+    let pack_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let proof_len = u32::from_le_bytes([frame[60], frame[61], frame[62], frame[63]]) as usize;
+    let mut tampered = frame.clone();
+    let last = tampered.len() - 1;
+    tampered[last] ^= 1;
+    let tamper_rejected = srv.verify_v08(&tampered).is_err();
+    let t1 = Instant::now();
+    let unp = srv.verify_v08(&frame)?;
+    let verify_ms = t1.elapsed().as_secs_f64() * 1000.0;
+    let replay_rejected = srv.verify_v08(&frame).is_err();
+    let mut commitment_bytes = [0u8; 32];
+    for (i, word) in unp.commitment.iter().enumerate() {
+        commitment_bytes[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+    }
+    println!(
+        "{{\n  \"protocol\": \"NTP Frame v0.8 (wire 0x09, quantized-MERA payload-binding hiding-FRI proof)\",\n  \"session_id\": {},\n  \"proof_bytes\": {},\n  \"ntp08_wire_bytes\": {},\n  \"proof_cap_bytes\": {},\n  \"prove_and_seal_ms\": {:.3},\n  \"verify_and_unpack_ms\": {:.3},\n  \"tamper_rejected\": {},\n  \"replay_rejected\": {},\n  \"bulk_projection\": [{}, {}, {}, {}],\n  \"commitment_hex\": \"{}\"\n}}",
+        tr_c.session_id,
+        proof_len,
+        frame.len(),
+        neuralese_sdk_core::ntp_v08::MAX_NTP08_PROOF_BYTES,
+        pack_ms,
+        verify_ms,
+        tamper_rejected,
+        replay_rejected,
+        unp.bulk_projection[0],
+        unp.bulk_projection[1],
+        unp.bulk_projection[2],
+        unp.bulk_projection[3],
+        hex_encode(&commitment_bytes)
+    );
+    Ok(())
+}
+
 fn run_ntp07_bench() -> Result<(), String> {
     let a_priv_v = neuralese_sdk_core::ntp2_protocol::hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")?;
     let b_priv_v = neuralese_sdk_core::ntp2_protocol::hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb")?;
@@ -548,6 +598,7 @@ fn main() {
         "ntp06-verify-frame" => run_ntp06_verify_frame(args.get(2)),
         "ntp06-bench" => run_ntp06_bench(),
         "ntp07-bench" => run_ntp07_bench(),
+        "ntp08-bench" => run_ntp08_bench(),
         "serve-proxy" => {
             let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:17890");
             serve_firewall_proxy(addr)
