@@ -38,6 +38,12 @@ class TestNtp07Payload(unittest.TestCase):
         vec = [(i - 16) * 0.03125 for i in range(32)] + list(ntp06.sspj_mask_f64())
         proof = b"N7B1dummy"
         frame = ntp07.pack_v07_frame(cli, vec, proof)
+        self.assertEqual(
+            frame.hex(),
+            "4e545032081fc543400004000100000000000000b60c95c8695b2746708ffc16044c8e08"
+            "ab59ba3cc8fb431452feec76a14f900f67b85c6fb7667500090000004e37423164756d6d79"
+            "b0a07c157e3425e3ea41779f158e1a37ea11cf1fae2d0b790f7036d9f5ed3f9e",
+        )
         self.assertEqual(frame[4], ntp07.NTP07_WIRE_VERSION)
         self.assertEqual(frame[5], ntp07.NTP07_FLAGS)
         seen = {}

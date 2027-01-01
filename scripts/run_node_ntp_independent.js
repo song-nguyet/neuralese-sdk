@@ -613,6 +613,39 @@ function runV06() {
       && payload[2] === 502342270
       && payload[3] === 629339381;
   });
+  add('v07_frame_aead_conformance', () => {
+    const cPriv = Buffer.alloc(32, 0x71);
+    const sPriv = Buffer.alloc(32, 0x72);
+    const cNonce = Buffer.alloc(32, 0x73);
+    const sNonce = Buffer.alloc(32, 0x74);
+    const psk = Buffer.from('ntp07-python-frame-psk', 'ascii');
+    const cli = ntp.Ntp04Session.fromHandshake('client', cPriv, ntp.x25519Public(sPriv), cNonce, sNonce, ntp.DEFAULT_BASIS_DESCRIPTOR, psk).session;
+    const srv = ntp.Ntp04Session.fromHandshake('server', sPriv, ntp.x25519Public(cPriv), cNonce, sNonce, ntp.DEFAULT_BASIS_DESCRIPTOR, psk).session;
+    const vec = new Array(32).fill(0).map((_, i) => (i - 16) * 0.03125).concat(ntp.ntp06MaskF64());
+    const proof = Buffer.from('N7B1dummy', 'ascii');
+    const frame = ntp.packNtp07Frame(cli, vec, proof);
+    const expected = '4e545032081fc543400004000100000000000000b60c95c8695b2746708ffc16044c8e08ab59ba3cc8fb431452feec76a14f900f67b85c6fb7667500090000004e37423164756d6d79b0a07c157e3425e3ea41779f158e1a37ea11cf1fae2d0b790f7036d9f5ed3f9e';
+    let seen = null;
+    const unp = ntp.verifyNtp07Frame(srv, frame, (commitment, context, rawProof, payload) => {
+      seen = { commitment, context, rawProof, payload };
+      return payload.length === 4
+        && payload[0] === 248348048
+        && payload[1] === 375345159
+        && payload[2] === 502342270
+        && payload[3] === 629339381;
+    });
+    let replayRejected = false;
+    try {
+      ntp.verifyNtp07Frame(srv, frame, () => true);
+    } catch (_) {
+      replayRejected = true;
+    }
+    return frame.toString('hex') === expected
+      && unp.bulk_projection.join(',') === '248348048,375345159,502342270,629339381'
+      && seen.rawProof.equals(proof)
+      && seen.context.seq === 1
+      && replayRejected;
+  });
   const failed = checks.filter((c) => !c.ok);
   return { total: checks.length, passed: checks.length - failed.length, failed: failed.length, checks, failures: failed };
 }
