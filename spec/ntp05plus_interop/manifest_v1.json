@@ -1,0 +1,11 @@
+{
+  "counts": {
+    "aead_frames": 2,
+    "payload_vectors": 2,
+    "total_headers": 6
+  },
+  "schema": "neuralese.ntp05plus-interop.manifest.v1",
+  "vectors_canonical_sha256": "6f89177077ecfad388b2b4c9390fc6ee8e48a62d2b7194717c003e6dae821d89",
+  "vectors_file": "vectors_v1.json",
+  "vectors_file_sha256": "9c808a2373f604370dbad6366ee88f77856ebd0a8b71833d07037c71d3347284"
+}
