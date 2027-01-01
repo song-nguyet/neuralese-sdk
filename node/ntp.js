@@ -1097,6 +1097,52 @@ function parseNtp06Header(frame) {
   return { ...parsed, version: NTP06_WIRE_VERSION, flags: NTP06_FLAGS };
 }
 
+// ---------------------------------------------------------------- NTP v0.7 (linear field-canonical payload)
+const NTP07_WIRE_VERSION = 0x08;
+const NTP07_FLAGS = 0x1f;
+const BIG_MASK64 = (1n << 64n) - 1n;
+
+function rotl64(x, k) {
+  const v = x & BIG_MASK64;
+  return ((v << BigInt(k)) | (v >> BigInt(64 - k))) & BIG_MASK64;
+}
+
+function ntp07ProjectionMatrix() {
+  const P = BigInt(BABYBEAR_PRIME);
+  const rows = [];
+  for (let j = 0; j < 4; j += 1) {
+    const row = [];
+    for (let i = 0; i < 64; i += 1) {
+      const idx = BigInt(j * 64 + i + 1);
+      const x = rotl64((0x9e3779b9n * idx + 0x7f4a7c15n) & BIG_MASK64, 13);
+      row.push(Number(x % P));
+    }
+    rows.push(row);
+  }
+  return rows;
+}
+
+function ntp07PayloadWordsFromWords(words) {
+  const matrix = ntp07ProjectionMatrix();
+  const P = BigInt(BABYBEAR_PRIME);
+  const signed = words.map((w) => (w >= 0x80000000 ? BigInt(w - 0x100000000) : BigInt(w)));
+  return matrix.map((row) => {
+    let acc = 0n;
+    for (let i = 0; i < 64; i += 1) acc = (acc + BigInt(row[i]) * signed[i]) % P;
+    if (acc < 0n) acc += P;
+    return Number(acc);
+  });
+}
+
+function ntp07PayloadWords(vector) {
+  const words = vector.map((v, i) => {
+    const word = canonicalCoordinate(v);
+    if (word === null) fail(`coordinate ${i} is off the canonical 2^-28 grid in [-4, 4]`);
+    return word;
+  });
+  return ntp07PayloadWordsFromWords(words);
+}
+
 module.exports = {
   NtpError,
   sha256,
@@ -1137,4 +1183,9 @@ module.exports = {
   ntp06CommitmentWords,
   ntp06CommitmentBytes,
   parseNtp06Header,
+  NTP07_WIRE_VERSION,
+  NTP07_FLAGS,
+  ntp07ProjectionMatrix,
+  ntp07PayloadWordsFromWords,
+  ntp07PayloadWords,
 };
