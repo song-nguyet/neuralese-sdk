@@ -70,6 +70,7 @@ Versions v0.1–v0.4 keep 52/76-byte fixed frames and are implemented in both Ru
 - The legacy `ntp1-zk://` / `zk_phase_tag` label is kept only for wire/API compatibility; it is a keyed Fourier-phase commitment, **not a zero-knowledge proof**.
 - The Python `audit_tensor()` NumPy fallback is diagnostic-only and explicitly returns `all_seven_layers_certified: false` with `certification_status: "not_run_native_cli_unavailable"`. Build the Rust CLI for actual 7/10-layer certification.
 - The wire frame carries only the 4-float MERA IR bulk state; the detail pyramid is not transmitted, so this is a 16× IR bottleneck, not lossless 16× reconstruction on the wire.
+- Audit-readiness dossier (scope, AIR constraint map, dependency warnings, evidence matrix, non-claims): [`docs/AUDIT-READINESS.md`](docs/AUDIT-READINESS.md).
 - A downstream benchmark on UCI 8×8 handwritten digits (64 coordinates) is **negative for the 4-float MERA payload**: the actual NTP wire payload (`mera4_ntp`) reaches 36.6% accuracy with softmax vs 94.9% for the full 64-d vector, 88.2% for a learned 4-float LDA projection, and 47.9% for a simple ASCII-text baseline; see [`docs/MERA-Downstream-Benchmark.md`](docs/MERA-Downstream-Benchmark.md) and `artifacts/mera_downstream_benchmark.json`.
 
 ---

@@ -33,6 +33,7 @@ jobs:
           PYTHONPATH=python python3 -m unittest tests.test_ntp08 -v
           PYTHONPATH=python python3 -m unittest tests.test_ntp05plus_interop -v
           PYTHONPATH=python python3 scripts/run_ntp05plus_interop_conformance.py > /dev/null
+          python3 scripts/verify_audit_readiness.py
           PYTHONPATH=python python3 -m unittest tests/test_ntp04_state_mac.py -v
           PYTHONPATH=python python3 -m unittest tests.test_mera_downstream_benchmark -v
           node --version
