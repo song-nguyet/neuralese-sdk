@@ -90,8 +90,9 @@ deterministic v0.5 canonical/Poseidon2-commitment/frame-header/AEAD paths in Jav
 Node.js built-in `crypto` (OpenSSL) plus pure-JS RFC 8439 Poly1305/ChaCha20-HKDF pieces. They share
 no code with the Rust or Python implementations and pass all 92 v0.1–v0.4 vectors, all 17 v0.5
 vectors, the v0.5 proof-vector commitment checks, 5 v0.6 deterministic checks (SSPJ mask constants
-vs sanitizer, pinned commitment conformance vector, header accept/version/flags reject), and 2 v0.7
-checks (pinned linear payload projection and deterministic AEAD frame hex with proof callback):
+vs sanitizer, pinned commitment conformance vector, header accept/version/flags reject), and 4 v0.7/v0.8
+checks (pinned linear / quantized-MERA payload projections and deterministic AEAD frame hex with
+proof callback):
 
 ```bash
 node scripts/run_node_ntp_independent.js
