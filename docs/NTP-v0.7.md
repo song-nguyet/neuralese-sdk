@@ -67,7 +67,7 @@ Context `session_id=0xC6A2`, `basis_id=0x46275B69C8950CB6`, `epoch=3`, `seq=9`; 
 
 ## 5. Tests & evidence
 
-- Rust: v0.7 frame round-trip, payload equality with Python conformance vector, **wrong-payload verification failure** with a valid opening proof, replay rejection, AEAD tamper/truncation rejection, off-grid coordinate rejection; HTTP pack/verify route E2E and cross-version rejection.
+- Rust: v0.7 frame round-trip, payload equality with Python conformance vector, **wrong-payload verification failure** with a valid opening proof, replay rejection, AEAD tamper/truncation rejection, off-grid coordinate rejection; in-process HTTP pack/verify route E2E, cross-version rejection, and a live loopback TCP HTTP E2E test (handshake → confirm → v0.7 pack/verify → replay/tamper rejection).
 - Python: projection matrix shape/bounds, pinned payload vector, changed-coordinate sensitivity.
 - Node: independent JS computation of the 4×64 projection and pinned payload vector, plus full v0.7 AEAD frame packing/verification with a deterministic frame-hex match against the Python reference (public proof callback), replay rejection, and canonical payload checks.
 - Existing v0.5/v0.6 tests still pass (AIR base width stays 194 columns; the 4 accumulator columns are appended only for v0.7 proofs).
