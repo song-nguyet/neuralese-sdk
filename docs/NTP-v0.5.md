@@ -189,7 +189,8 @@ NTP v0.5 is a draft research protocol; commitments and proof bytes are not compa
 ## 10. Known limits
 
 1. No claim is made about SSPJ sanitization, data provenance, or the derivation of the encrypted MERA payload from the hidden coordinates.
-2. The proof system and parameters are a research configuration using Plonky3 `0.8.0`; no independent audit or production security claim is made. The conjectured query budget is about 66 bits under the simple `queries × log_blowup + grinding` heuristic; treat it as a draft protocol parameter.
+2. The proof system and parameters are a research configuration using Plonky3 `0.8.0`; no independent audit or production security claim is made. The simple heuristic query budget is about `40*2 + 16 = 96` bits (queried budget is still draft-grade, not audited production cryptography); treat it as a draft protocol parameter.
 3. The commitment and frame header remain public metadata; only the 64-coordinate vector and the four-value MERA payload are hidden (the former by the zero-knowledge proof, the latter by AEAD).
 4. The prover depends on OS randomness for hiding masks/salts; a deterministic/seeded RNG must not be used for real proofs.
 5. Proof serialization uses a compact `bincode` binary encoding compressed with raw DEFLATE behind `N5B1`; legacy `N5Z1`/raw JSON proofs remain accepted. Further format tuning can be done in a future wire-version revision.
+6. Session transport remains X25519/ChaCha20-Poly1305 on the wire. An opt-in research hybrid handshake helper (`X25519 + ML-KEM-768`) is documented in [`NTP-PQ-Hybrid.md`](./NTP-PQ-Hybrid.md); it is not negotiated by the v0.4/v0.5 wire formats yet.
