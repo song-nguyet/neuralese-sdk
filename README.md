@@ -74,7 +74,7 @@ Versions v0.1–v0.4 keep 52/76-byte fixed frames and are implemented in both Ru
 
 ---
 
-## Quickstart (`v4.2.0`)
+## Quickstart (`v4.3.0`)
 
 ```bash
 # 1. Run full 10-Layer Decalogy mathematical verification, MCP & HTTP proxy self-tests (< 6 ms)
