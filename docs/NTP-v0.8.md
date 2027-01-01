@@ -62,7 +62,7 @@ Context `session_id=0xC6A2`, `basis_id=0x46275B69C8950CB6`, `epoch=3`, `seq=9`; 
 - quantized MERA projection payload: **`[910761952, 577513129, 792857880, 209276199]`**;
 - pinned matrix spot checks: `Q[0][0]=817058369`, `Q[0][16]=0`, `Q[3][63]=17503907`.
 
-Verified by Rust `ntp_v08` tests (frame, wrong-payload proof rejection, matrix-vs-f64 MERA basis check), Python `tests/test_ntp08.py` (matrix/payload plus AEAD frame round-trip with pinned frame hex), HTTP E2E route tests (in-process and live TCP), and the Node.js independent runner (2 v0.8 checks: pinned projection and deterministic AEAD frame hex with proof callback). Python `ntp08.py` also provides `parse_frame_header`, `pack_v08_frame`, and `verify_v08_frame` with a caller-supplied `verify_proof(commitment, context, proof, payload)` callback; STARK verification remains Rust-only.
+Verified by Rust `ntp_v08` tests (frame, wrong-payload proof rejection, matrix-vs-f64 MERA basis check, deterministic 64-case frame-byte mutation fuzz with replay-window immutability, and session-persistence restart keeping v0.8 replay protection), Python `tests/test_ntp08.py` (matrix/payload plus AEAD frame round-trip with pinned frame hex), HTTP E2E route tests (in-process and live TCP), and the Node.js independent runner (2 v0.8 checks: pinned projection and deterministic AEAD frame hex with proof callback). Python `ntp08.py` also provides `parse_frame_header`, `pack_v08_frame`, and `verify_v08_frame` with a caller-supplied `verify_proof(commitment, context, proof, payload)` callback; STARK verification remains Rust-only.
 
 ## 5. Benchmark
 

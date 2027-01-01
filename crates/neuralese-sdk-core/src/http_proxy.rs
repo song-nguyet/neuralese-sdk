@@ -9447,4 +9447,97 @@ mod tests {
         assert!(cross.starts_with("HTTP/1.1 400 Bad Request"), "{cross}");
     }
 
+
+    #[test]
+    fn test_ntp08_session_persistence_restart_preserves_replay_and_v08_frames() {
+        let dir = std::env::temp_dir().join(format!(
+            "ntp08_session_state_test_{}_{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("sessions.state");
+        let cfg = ProxyConfig {
+            session_state_path: Some(base.clone()),
+            ..auth_config("tok-ntp08-persist")
+        };
+        let psk = b"unit-test-psk-20261225";
+        let st1 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        let (c_priv, c_pub, c_nonce) = test_client_keypair(0x82);
+        let hs = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-ntp08-persist\r\nX-Neuralese-Session-Id: sess-ntp08-persist\r\n\r\n{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\"}}",
+                hex_encode(&c_pub),
+                hex_encode(&c_nonce)
+            ),
+            &cfg,
+            &st1,
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+        let s_pub: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_pub_hex")).unwrap().try_into().unwrap();
+        let s_nonce: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_nonce_hex")).unwrap().try_into().unwrap();
+        let (mut cli, tr) = Ntp04Session::from_handshake(
+            Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        )
+        .unwrap();
+        let conf = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-ntp08-persist\r\nX-Neuralese-Session-Id: sess-ntp08-persist\r\n\r\n{{\"c_confirm_hex\":\"{}\"}}",
+                hex_encode(&tr.c_confirm)
+            ),
+            &cfg,
+            &st1,
+        );
+        assert!(conf.starts_with("HTTP/1.1 200 OK"), "{conf}");
+        let mut vector = crate::ntp_v06::ntp06_canonical_sspj_vector();
+        for i in 0..32 {
+            vector[i] = (i as f64 - 16.0) * 0.03125;
+        }
+        let f1 = cli.pack_v08(&vector).expect("client packs v0.8 C2S seq1");
+        let body1 = format!("{{\"frame_hex\":\"{}\"}}", hex_encode(&f1));
+        let v1 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp08-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-ntp08-persist\r\nX-Neuralese-Session-Id: sess-ntp08-persist\r\n\r\n{body1}"
+            ),
+            &cfg,
+            &st1,
+        );
+        assert!(v1.starts_with("HTTP/1.1 200 OK"), "{v1}");
+        drop(st1);
+
+        let st2 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        let replay = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp08-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-ntp08-persist\r\nX-Neuralese-Session-Id: sess-ntp08-persist\r\n\r\n{body1}"
+            ),
+            &cfg,
+            &st2,
+        );
+        assert!(replay.starts_with("HTTP/1.1 400 Bad Request"), "{replay}");
+        let f2 = cli.pack_v08(&vector).expect("client packs v0.8 C2S seq2");
+        let body2 = format!("{{\"frame_hex\":\"{}\"}}", hex_encode(&f2));
+        let v2 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp08-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-ntp08-persist\r\nX-Neuralese-Session-Id: sess-ntp08-persist\r\n\r\n{body2}"
+            ),
+            &cfg,
+            &st2,
+        );
+        assert!(v2.starts_with("HTTP/1.1 200 OK"), "{v2}");
+        // Server->client v0.8 pack after restart also works with restored directional keys.
+        let vector_json = vector.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(",");
+        let s2c = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp08-pack HTTP/1.1\r\nAuthorization: Bearer tok-ntp08-persist\r\nX-Neuralese-Session-Id: sess-ntp08-persist\r\n\r\n{{\"thought\":[{vector_json}]}}"
+            ),
+            &cfg,
+            &st2,
+        );
+        assert!(s2c.starts_with("HTTP/1.1 200 OK"), "{s2c}");
+        let s2c_frame = hex_decode(&extract_json_str(&s2c, "frame_hex")).unwrap();
+        cli.verify_v08(&s2c_frame).expect("client verifies restored server v0.8 frame");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
