@@ -1054,6 +1054,49 @@ function verifyNtp05Frame(session, frame, verifyProof) {
   };
 }
 
+// ---------------------------------------------------------------- NTP v0.6 (SSPJ-mask statement, deterministic helpers)
+const NTP06_WIRE_VERSION = 0x07;
+const NTP06_FLAGS = 0x1f;
+const NTP06_SSPJ_MASK_WORDS = [
+  6852173, 9498775, 4289239067, 4291065249, 4291241876, 4292206420, 1897271, 4292921137,
+  4294199835, 4290372545, 4286418728, 4282936929, 4292369287, 4293330404, 4293196708, 6615797,
+  5329845, 4290874999, 4291139851, 4290346444, 4293670984, 7978511, 4290825543, 6196154,
+  4290783889, 4291853065, 1459753, 4293502254, 1824528, 4294329955, 4940969, 2463218,
+];
+
+function coordinateToF64(word) {
+  const signed = word >= 0x80000000 ? word - 0x100000000 : word;
+  return signed * (1.0 / 2 ** COORD_SCALE_BITS);
+}
+
+function ntp06MaskF64() {
+  return NTP06_SSPJ_MASK_WORDS.map(coordinateToF64);
+}
+
+function ntp06CanonicalSspjVector() {
+  return new Array(32).fill(0.0).concat(ntp06MaskF64());
+}
+
+function ntp06CommitmentWords(vector, context) {
+  return ntp05CommitmentWords(vector, context);
+}
+
+function ntp06CommitmentBytes(vector, context) {
+  return Buffer.concat(ntp06CommitmentWords(vector, context).map((w) => u32le(w)));
+}
+
+function parseNtp06Header(frame) {
+  if (frame.length < NTP05_FRAME_HEADER_LEN + NTP05_TRAILER_LEN) fail('NTP v0.6 frame too short');
+  if (!frame.subarray(0, 4).equals(NTP2_MAGIC)) fail('Invalid NTP magic bytes');
+  if (frame[4] !== NTP06_WIRE_VERSION) fail(`Unsupported NTP v0.6 wire version 0x${frame[4].toString(16)}`);
+  if (frame[5] !== NTP06_FLAGS) fail(`NTP v0.6 flags mismatch: got 0x${frame[5].toString(16)}, expected 0x${NTP06_FLAGS.toString(16)}`);
+  const patched = Buffer.from(frame);
+  patched[4] = NTP05_WIRE_VERSION;
+  patched[5] = NTP05_FLAGS;
+  const parsed = parseNtp05Header(patched);
+  return { ...parsed, version: NTP06_WIRE_VERSION, flags: NTP06_FLAGS };
+}
+
 module.exports = {
   NtpError,
   sha256,
@@ -1085,4 +1128,13 @@ module.exports = {
   packNtp05Frame,
   verifyNtp05Frame,
   DEFAULT_BASIS_DESCRIPTOR,
+  NTP06_WIRE_VERSION,
+  NTP06_FLAGS,
+  NTP06_SSPJ_MASK_WORDS,
+  coordinateToF64,
+  ntp06MaskF64,
+  ntp06CanonicalSspjVector,
+  ntp06CommitmentWords,
+  ntp06CommitmentBytes,
+  parseNtp06Header,
 };

@@ -546,14 +546,78 @@ function runV05(corpus) {
   };
 }
 
+function runV06() {
+  const checks = [];
+  const add = (name, fn) => {
+    try {
+      const ok = fn();
+      checks.push({ name, ok: Boolean(ok) });
+    } catch (error) {
+      checks.push({ name, ok: false, error: error.message });
+    }
+  };
+  add('sspj_mask_matches_sanitizer', () => {
+    const san = ntp.sspjSanitizeVector(new Array(64).fill(0), 32, 0.02, 20261216);
+    const words = san.slice(32).map((v) => {
+      const scaled = v * 2 ** 28;
+      const rounded = scaled >= 0 ? Math.floor(scaled + 0.5) : Math.ceil(scaled - 0.5);
+      return rounded >>> 0;
+    });
+    return words.length === 32 && words.every((w, i) => w === ntp.NTP06_SSPJ_MASK_WORDS[i]);
+  });
+  add('commitment_conformance_vector', () => {
+    const vector = new Array(32).fill(0).map((_, i) => (i - 16) * 0.03125).concat(ntp.ntp06MaskF64());
+    const ctx = { session_id: 0xc6a2, basis_id: 0x46275b69c8950cb6n, epoch: 3, seq: 9n };
+    const words = ntp.ntp06CommitmentWords(vector, ctx);
+    const expected = [1313528107, 216133193, 769623564, 869039398, 1865226793, 684030931, 1101937594, 1670391600];
+    return words.length === 8
+      && words.every((w, i) => w === expected[i])
+      && ntp.ntp06CommitmentBytes(vector, ctx).toString('hex')
+        === '2bd94a4e49eee10c0c86df2d267dcc33291a2d6fd37bc528ba3bae4130279063';
+  });
+  const makeFrame = () => {
+    const header = Buffer.alloc(64);
+    Buffer.from('NTP2', 'ascii').copy(header, 0);
+    header[4] = 0x07;
+    header[5] = 0x1f;
+    header.writeUInt16LE(0xc6a2, 6);
+    header.writeUInt16LE(64, 8);
+    header.writeUInt16LE(4, 10);
+    header.writeBigUInt64LE((3n << 48n) | 9n, 12);
+    header.writeBigUInt64LE(0x46275b69c8950cb6n, 20);
+    for (let i = 0; i < 8; i += 1) header.writeUInt32LE(i + 1, 28 + i * 4);
+    header.writeUInt32LE(2, 60);
+    return Buffer.concat([header, Buffer.from('ab', 'ascii'), Buffer.alloc(32)]);
+  };
+  add('header_accept', () => {
+    const h = ntp.parseNtp06Header(makeFrame());
+    return h.version === 0x07 && h.flags === 0x1f && h.session_id === 0xc6a2
+      && h.epoch === 3 && h.seq === 9 && h.proof.toString('hex') === '6162';
+  });
+  add('header_reject_version', () => {
+    const f = makeFrame();
+    f[4] = 0x06;
+    try { ntp.parseNtp06Header(f); return false; } catch (_) { return true; }
+  });
+  add('header_reject_flags', () => {
+    const f = makeFrame();
+    f[5] = 0x1e;
+    try { ntp.parseNtp06Header(f); return false; } catch (_) { return true; }
+  });
+  const failed = checks.filter((c) => !c.ok);
+  return { total: checks.length, passed: checks.length - failed.length, failed: failed.length, checks, failures: failed };
+}
+
 function main() {
   const oldCorpus = loadAndVerifyOld();
   const v05Corpus = loadAndVerifyV05();
   const oldReport = runOld(oldCorpus);
   const v05Report = runV05(v05Corpus);
+  const v06Report = runV06();
   const allPassed = oldReport.failures.length === 0
     && v05Report.failures.length === 0
-    && v05Report.proof_vectors.every((v) => v.commitment_matches);
+    && v05Report.proof_vectors.every((v) => v.commitment_matches)
+    && v06Report.failed === 0;
   const report = {
     schema: 'neuralese.ntp-node-independent.report.v1',
     implementation: {
@@ -566,6 +630,7 @@ function main() {
     all_passed: allPassed,
     v01_v04: oldReport,
     v05: v05Report,
+    v06: v06Report,
   };
   process.stdout.write(JSON.stringify(report, null, 2) + '\n');
   process.exit(allPassed ? 0 : 1);

@@ -113,6 +113,10 @@ state. Failed verification leaves replay counters unchanged. `verify_v06` never 
 - Independent Python deterministic helpers: `python/neuralese_sdk/ntp06.py` with mask constants,
   canonical commitment helper, and bounded `parse_frame_header` (accepts only `0x07`/`0x1f`).
   STARK proof verification remains in Rust.
+- Third-language deterministic cross-check: the Node.js implementation (`node/ntp.js`,
+  `scripts/run_node_ntp_independent.js`) verifies the v0.6 SSPJ mask constants against its own
+  sanitizer implementation, the pinned commitment conformance vector, and v0.6 header
+  accept/version/flags-reject checks in addition to the v0.1–v0.5 corpora.
 
 ## 6. Conformance vector
 
@@ -143,10 +147,16 @@ Asserted by Rust `ntp_v06::tests::v06_commitment_matches_python_conformance_vect
 
 ## 7. Measured cost & limits
 
-v0.6 uses the same proof envelope and FRI parameters as v0.5, so proof size and prove/verify cost
-are expected in the same range as the v0.5 baseline (~114–117 KB proof, release prove ~150 ms,
-verify ~5 ms on the development host); v0.6 is not separately benchmarked here. The 32 extra
-periodic selectors increase the periodic column table but not the main trace width or proof format.
+Measured with `cargo run --release -p neuralese-cli -- ntp06-bench` on the development host
+(2027-01-01, release build):
+
+- proof blob: **114,499 bytes** (~114.5 KB; cap 256 KiB), total frame **114,595 bytes**;
+- prove + seal: **~166.7 ms**; verify + unpack: **~6.9 ms** (release build);
+- tamper rejection and replay rejection both true.
+
+These are local research measurements, not a performance guarantee. The 32 extra periodic selectors
+increase the periodic column table but not the main trace width or proof format; release proof size
+stays within the same ~114–117 KB range as v0.5.
 
 Limits:
 
