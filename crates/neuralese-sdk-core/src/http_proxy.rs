@@ -2238,7 +2238,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         let json = format!(
             "{{\"status\":\"{status_label}\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4,v0.5\",\"halted\":{halted}}}"
         );
-        return http_json_response_ext("200 OK", "Active-NTP2-v4.2.0", &json, allowed_origin, "");
+        return http_json_response_ext("200 OK", "Active-NTP2-v4.3.0", &json, allowed_origin, "");
     }
 
     // Reject untrusted cross-origin requests on all non-health endpoints (SSPJ-02).
@@ -4990,7 +4990,7 @@ pub fn serve_firewall_proxy(bind_addr: &str) -> Result<(), String> {
     )?);
     let listener = TcpListener::bind(bind_addr).map_err(|e| e.to_string())?;
     eprintln!(
-        "[neuralese-sdk v4.2.0] SSPJ Firewall Proxy v1 (hardened, workers={MAX_PROXY_WORKERS}) listening on http://{bind_addr}"
+        "[neuralese-sdk v4.3.0] SSPJ Firewall Proxy v1 (hardened, workers={MAX_PROXY_WORKERS}) listening on http://{bind_addr}"
     );
     if config.proxy_token.is_none() && !config.dev_mode {
         eprintln!("[neuralese-sdk] warning: NEURALESE_PROXY_TOKEN unset; protected routes will return 503 (set NEURALESE_DEV_MODE=1 for local dev)");

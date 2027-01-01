@@ -1,5 +1,7 @@
 # NEURALESE-SDK v4.2.0 — `NTP` Frames v0.1–v0.4 (52B / 76B HMAC / 76B AEAD / 76B X25519 Forward-Secret) + Opt-in v0.5 Zero-Knowledge Proof (`0x06`), WebGPU WGSL, Unified 10-Layer Rust CLI, Pure-Python Wheel, MCP & SSPJ Firewall Proxy v1 (`127.0.0.1:17890`)
 
+> **Main branch:** package version `4.3.0` (unreleased; adds post-v4.2.0 NTP v0.5/interop/translator work). The `v4.2.0` links below are the latest published GitHub Release assets.
+
 > 📖 **[Neuralese-SDK Explained — full scientific explainer (EN/VI) / Giải thích khoa học đầy đủ song ngữ Anh–Việt](https://song-nguyet.github.io/neuralese-sdk-explained.html)** ([mirror in this repo's Pages](https://song-nguyet.github.io/neuralese-sdk/explained.html))
 
 

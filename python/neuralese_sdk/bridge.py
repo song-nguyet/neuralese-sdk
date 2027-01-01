@@ -83,7 +83,7 @@ class OllamaSafetensorsHeptalogyBridge:
         clean[:, r_cut:] = rng.normal(0.0, 0.05, size=clean[:, r_cut:].shape).astype(np.float32)
         e_after = float(np.mean(clean[:, r_cut:] ** 2))
         return {
-            "sdk": "NEURALESE-SDK v4.2.0 (NumPy diagnostic fallback — uncertified)",
+            "sdk": "NEURALESE-SDK v4.3.0 (NumPy diagnostic fallback — uncertified)",
             "engine_mode": "numpy_fallback_diagnostic_only",
             "native_cli_available": False,
             "num_packets": int(arr.shape[0]),
