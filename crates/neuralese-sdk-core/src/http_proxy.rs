@@ -7879,7 +7879,8 @@ mod tests {
         assert_eq!(pin4, old_pin);
         assert_eq!(bundle4.prekey_id, 2);
         assert_ne!(bundle4, old_bundle);
-        bundle4.verify_at(now, Some(pin4)).unwrap();
+        let now_after_rotate = (now_unix_ms() / 1000) as u64;
+        bundle4.verify_at(now_after_rotate, Some(pin4)).unwrap();
         let st5 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
         let p5 = handle_http_request_with_state(
             "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-persist\r\n\r\n{}",
