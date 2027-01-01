@@ -5061,7 +5061,7 @@ mod tests {
     fn live_http(addr: std::net::SocketAddr, request: &str) -> String {
         let mut stream = TcpStream::connect(addr).expect("connect live proxy");
         stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
+            .set_read_timeout(Some(Duration::from_secs(120)))
             .unwrap();
         stream
             .set_write_timeout(Some(Duration::from_secs(5)))

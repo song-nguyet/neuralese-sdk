@@ -405,6 +405,19 @@ pub(crate) fn derive_hybrid_session(
     (sess, tr)
 }
 
+fn counter_state_mac_payload(
+    session_id: u16,
+    epoch: u16,
+    send_seq: u64,
+    recv_highest: u64,
+    recv_bitmap: u64,
+    recv_init: bool,
+) -> String {
+    format!(
+        "session_id={session_id}\nepoch={epoch}\nsend_seq={send_seq}\nrecv_highest={recv_highest}\nrecv_bitmap={recv_bitmap}\nrecv_init={recv_init}\n"
+    )
+}
+
 impl Ntp04Session {
     /// Deterministic/explicit-key handshake constructor (fails closed on empty PSK / `auth_mode=0x00`).
     pub fn from_handshake(
@@ -707,14 +720,31 @@ impl Ntp04Session {
     /// Atomically persists `(session_id, epoch, send_seq, recv_highest, recv_bitmap)` via a unique
     /// `0o600` temp file, `fsync`, atomic `rename`, and best-effort parent directory `fsync` (NTP-05).
     pub fn save_counter_state(&self, path: &Path) -> Result<(), String> {
-        let content = format!(
-            "{{\"session_id\":{},\"epoch\":{},\"send_seq\":{},\"recv_highest\":{},\"recv_bitmap\":{},\"recv_init\":{}}}\n",
+        let payload = counter_state_mac_payload(
             self.session_id,
             self.epoch,
             self.send_seq,
             self.recv_window.highest_seq,
             self.recv_window.bitmap,
-            self.recv_window.initialized
+            self.recv_window.initialized,
+        );
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&hkdf_expand_sha256(
+            &self.epoch_secret,
+            b"NTPv0.4-CounterState-MAC-v1",
+            32,
+        ));
+        let mac = hmac_sha256(&key, payload.as_bytes());
+        zeroize_bytes(&mut key);
+        let content = format!(
+            "{{\"session_id\":{},\"epoch\":{},\"send_seq\":{},\"recv_highest\":{},\"recv_bitmap\":{},\"recv_init\":{},\"mac_hex\":\"{}\"}}\n",
+            self.session_id,
+            self.epoch,
+            self.send_seq,
+            self.recv_window.highest_seq,
+            self.recv_window.bitmap,
+            self.recv_window.initialized,
+            hex_encode(&mac)
         );
         atomic_write_private_file(path, content.as_bytes())
     }
@@ -756,6 +786,33 @@ impl Ntp04Session {
         let recv_highest = parse_u64("recv_highest")?;
         let recv_bitmap = parse_u64("recv_bitmap")?;
         let recv_init = parse_bool("recv_init")?;
+        let mac_needle = "\"mac_hex\":\"";
+        let mac_start = txt
+            .find(mac_needle)
+            .ok_or_else(|| "counter state missing mac_hex".to_string())?
+            + mac_needle.len();
+        let mac_end = txt[mac_start..]
+            .find('"')
+            .ok_or_else(|| "counter state malformed mac_hex".to_string())?
+            + mac_start;
+        let mac_bytes = hex_decode(&txt[mac_start..mac_end])?;
+        if mac_bytes.len() != 32 {
+            return Err("counter state mac_hex must decode to 32 bytes".to_string());
+        }
+        let mut mac_expected = [0u8; 32];
+        mac_expected.copy_from_slice(&mac_bytes);
+        let payload = counter_state_mac_payload(sid, ep, send_seq, recv_highest, recv_bitmap, recv_init);
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&hkdf_expand_sha256(
+            &self.epoch_secret,
+            b"NTPv0.4-CounterState-MAC-v1",
+            32,
+        ));
+        let mac_actual = hmac_sha256(&key, payload.as_bytes());
+        zeroize_bytes(&mut key);
+        if !constant_time_eq_32(&mac_expected, &mac_actual) {
+            return Err("counter state MAC verification failed".to_string());
+        }
         self.send_seq = self.send_seq.max(send_seq);
         self.recv_window.highest_seq = recv_highest;
         self.recv_window.bitmap = recv_bitmap;
@@ -1237,4 +1294,33 @@ mod tests {
         assert_eq!(cli.epoch, u16::MAX);
         assert_eq!(cli.send_seq, SEQ48_MASK);
     }
+
+    #[test]
+    fn test_ntp04_counter_state_mac_rejects_tamper_and_missing_mac() {
+        let (c_nonce, s_nonce, c_priv, s_priv) = ref_keys();
+        let c_pub = x25519_public_key(&c_priv);
+        let s_pub = x25519_public_key(&s_priv);
+        let psk = b"test-counter-mac-psk";
+        let (mut cli, _) = Ntp04Session::from_handshake(Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
+        let (mut srv, _) = Ntp04Session::from_handshake(Role::Server, &s_priv, &c_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
+        let thought: Vec<f64> = (0..64).map(|i| (i as f64 * 0.11).cos()).collect();
+        let frame = cli.pack_frame(&thought).unwrap();
+        srv.verify_and_unpack(&frame).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("ntp04_mac_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.json");
+        srv.save_counter_state(&path).unwrap();
+        let good = fs::read_to_string(&path).unwrap();
+        assert!(good.contains("mac_hex"));
+        fs::write(&path, good.replace("\"recv_highest\":1", "\"recv_highest\":0")).unwrap();
+        let (mut srv2, _) = Ntp04Session::from_handshake(Role::Server, &s_priv, &c_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk).unwrap();
+        assert!(srv2.load_counter_state(&path).unwrap_err().contains("MAC"));
+        let no_mac = good.split(",\"mac_hex\"").next().unwrap().to_string() + "}\n";
+        fs::write(&path, no_mac).unwrap();
+        assert!(srv2.load_counter_state(&path).unwrap_err().contains("mac_hex"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
 }
