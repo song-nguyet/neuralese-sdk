@@ -41,10 +41,25 @@
 
 Both sides derive a normal `Ntp04Session`, so resulting sessions can use v0.4 (`0x05`) and v0.5 (`0x06`) frame APIs unchanged. The hybrid session keys use distinct domain labels (`NTPv0.5-PQ-Hybrid-Handshake-v1`, `NTPv0.5-PQ-SessionID`, `NTPv0.5-PQ-Confirm-*`, `NTPv0.5-PQ-Epoch-0`) and mix `X25519_DH || ML-KEM_SS || PSK` via HKDF, with the hybrid transcript binding basis, both X25519 public keys, both nonces, auth mode, encoded ML-KEM public key, and ciphertext.
 
+## Downgrade protection and capability negotiation
+
+- **Server policy:** set `NEURALESE_PQ_REQUIRED=1` (or `true`) to require the hybrid PQ handshake for all new sessions. Under this policy:
+  - `POST /v2/ntp04-handshake` returns `426 Upgrade Required` with tag `NTP-PQ-Required`, `pq_required: true`, and creates no session (the policy gate runs before JSON parsing);
+  - `POST /v2/ntp-pq-handshake` remains the only way to establish a new session;
+  - `GET /health` and `POST /v2/ntp-capabilities` report `pq_required: true`.
+- **Client policy:** a client that requires PQ can send `"require_pq": true` in a `/v2/ntp04-handshake` body. Even on a server with optional PQ policy, the v0.4 handshake is rejected with `426 NTP-PQ-Required` and no session is created; the client must use `/v2/ntp-pq-handshake`. A non-boolean `require_pq` value returns `400`.
+- **Capabilities endpoint:** `POST /v2/ntp-capabilities` (bearer-authenticated) returns:
+  - `protocol: "NTP-frame-v0.5"`, `frame_versions: ["0x05","0x06"]`;
+  - `handshake_modes: ["x25519","x25519+ml-kem-768"]`;
+  - `pq_required`, `v04_handshake_allowed`, `psk_bound`;
+  - `pq: { protocol: "NTP-PQ-Hybrid-v1", kex: "X25519+ML-KEM-768", prekey_signature: "ML-DSA-65", prekey_bundle_bytes: 6470, offer_bytes: 1152, reply_bytes: 96 }`.
+- **No silent downgrade:** a hybrid request cannot be silently answered with a v0.4 X25519-only handshake; the server rejects rather than downgrades. Frame bytes of v0.4 (`0x05`) and v0.5 (`0x06`) are unchanged. This is a transport/handshake policy, not a new frame version.
+
 ## HTTP extension surface (not a frame version change)
 
 All routes are bearer-authenticated like the other `/v2/*` routes.
 
+- `POST /v2/ntp-capabilities` — returns the negotiated policy/capability JSON described above.
 - `POST /v2/ntp-pq-prekey` — returns the active signed bundle:
   - `protocol: "NTP-PQ-Hybrid-v1"`, `kex: "X25519+ML-KEM-768"`, `signature_algorithm: "ML-DSA-65"`;
   - `prekey_id`, `issued_unix`, `expires_unix`;
@@ -55,7 +70,7 @@ All routes are bearer-authenticated like the other `/v2/*` routes.
   - Missing `prekey_id` → `400 NTP-PQ-Missing-Prekey-Id`.
   - Stale/rotated/expired `prekey_id` → `409 Conflict NTP-PQ-Stale-Prekey` (no session is created; the client should refetch `/v2/ntp-pq-prekey`).
   - If the server’s active prekey has expired, it is rotated before the ID comparison, so the old ID is rejected as stale.
-  - Success returns `s_pub_hex`, `s_nonce_hex`, `s_confirm_hex`, `prekey_id`, etc.; the session is pending until `POST /v2/ntp04-confirm` with the client’s `c_confirm_hex`, then behaves as a normal `Ntp04Session` for v0.4/v0.5 frames.
+  - Success returns `s_pub_hex`, `s_nonce_hex`, `s_confirm_hex`, `prekey_id`, `protocol_version: "NTP-PQ-Hybrid-v1"`, `pq_hybrid: true`, `pq_required`, `prekey_signature_algorithm: "ML-DSA-65"`, etc.; the session is pending until `POST /v2/ntp04-confirm` with the client’s `c_confirm_hex`, then behaves as a normal `Ntp04Session` for v0.4/v0.5 frames.
 - `POST /v2/ntp-pq-rotate` — auth-protected; rotates to a fresh ML-KEM prekey with the same ML-DSA signing identity and returns `rotated: true`, `prekey_id`, `issued_unix`, `expires_unix`, `signing_key_fingerprint_hex`, `bundle_hex`. The previous `prekey_id` is immediately rejected for new handshakes.
 - `POST /v2/ntp-pq-revoke` — auth-protected; body optionally includes `prekey_id` (defaults to active). Unless it matches the active prekey → `409 NTP-PQ-Stale-Prekey`. On success it revokes that ID and rotates to a fresh prekey, returning `revoked: true`, `revoked_prekey_id`, `prekey_id` (new), `issued_unix`, `expires_unix`, `signing_key_fingerprint_hex`, `bundle_hex`. Established sessions are not terminated; revocation only blocks new handshakes using the revoked ID.
 
@@ -86,6 +101,7 @@ v0.4 (`0x05`) and v0.5 (`0x06`) frame bytes are unchanged; no silent downgrade o
 - prekey fetch returns a verifiable signed bundle (`ML-DSA-65`, `bundle_hex`, pin); client derives offer from bundle;
 - required `prekey_id` handshake, confirm, pack/verify v0.4 frame through `/v2/ntp04-verify-unpack`;
 - auth-protected rotate/revoke, stale prekey IDs return `409` and do not create sessions, missing `prekey_id` returns `400`, rotation/revocation preserves signing pin, established sessions survive revocation, and expiry auto-rotates on prekey fetch.
+- downgrade policy: `NEURALESE_PQ_REQUIRED`/`pq_required: true` rejects `/v2/ntp04-handshake` with `426 NTP-PQ-Required` and creates no session; client `require_pq: true` is rejected on a v0.4 handshake even when the server policy is optional; malformed JSON is still gated; `/v2/ntp-capabilities` advertises versions/modes/policy and requires bearer auth; health reports `pq_required`; PQ handshake remains available under required policy and reports negotiated fields.
 
 Run with:
 
