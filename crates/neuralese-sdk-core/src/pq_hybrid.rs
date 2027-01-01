@@ -327,5 +327,13 @@ mod tests {
 
         let prekey2 = fixed_prekey();
         assert_eq!(prekey.mlkem_public_bytes(), prekey2.mlkem_public_bytes());
+
+        // Low-order/all-zero X25519 public keys are rejected on both sides.
+        let mut zero_c_pub = offer.clone();
+        zero_c_pub.c_pub = [0u8; 32];
+        assert!(server_accept_hybrid_offer(&prekey, &zero_c_pub, DEFAULT_BASIS_DESCRIPTOR, psk).is_err());
+        let mut zero_reply = reply.clone();
+        zero_reply.s_pub = [0u8; 32];
+        assert!(client_hybrid_finish(&state, &zero_reply, DEFAULT_BASIS_DESCRIPTOR, psk).is_err());
     }
 }
