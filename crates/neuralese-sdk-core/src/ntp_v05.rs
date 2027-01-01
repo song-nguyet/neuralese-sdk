@@ -468,7 +468,24 @@ const COL_SBOX4: usize = COL_SBOX3 + NTP05_POSEIDON2_WIDTH;
 const COL_ABSORB: usize = COL_SBOX4 + NTP05_POSEIDON2_WIDTH;
 const COL_BITS: usize = COL_ABSORB + (NTP05_POSEIDON2_WIDTH - 1);
 const COL_NEED: usize = COL_BITS + 3 * 32;
+const COL_ACC: usize = COL_NEED + 3;
 const OPENING_TRACE_WIDTH: usize = COL_NEED + 3;
+
+/// Public 4x64 linear projection matrix used by the opt-in v0.7 payload-binding statement.
+/// All entries are canonical BabyBear elements; payload[j] = sum_i A[j][i] * signed_word[i] mod p.
+pub fn ntp_linear_projection_matrix() -> [[u32; 64]; 4] {
+    let p = BABYBEAR_PRIME as u64;
+    core::array::from_fn(|j| {
+        core::array::from_fn(|i| {
+            let idx = (j * 64 + i + 1) as u64;
+            let x = 0x9e37_79b9u64
+                .wrapping_mul(idx)
+                .wrapping_add(0x7f4a_7c15)
+                .rotate_left(13);
+            (x % p) as u32
+        })
+    })
+}
 
 const SEL_ROUND_BASE: usize = 0;
 const SEL_INIT_LINEAR: usize = SEL_ROUND_BASE + OPENING_ROUNDS;
@@ -624,6 +641,7 @@ struct OpeningAir {
     commitment: [Val; 8],
     header: [Val; NTP05_HEADER_LEN],
     sspj_mask: Option<[u32; 32]>,
+    linear_payload: Option<[u32; 4]>,
 }
 
 impl OpeningAir {
@@ -632,6 +650,7 @@ impl OpeningAir {
             commitment: core::array::from_fn(|i| Val::new(commitment[i])),
             header: ntp05_header(context),
             sspj_mask: None,
+            linear_payload: None,
         }
     }
 
@@ -644,17 +663,34 @@ impl OpeningAir {
             commitment: core::array::from_fn(|i| Val::new(commitment[i])),
             header: ntp05_header(context),
             sspj_mask: Some(sspj_mask),
+            linear_payload: None,
+        }
+    }
+
+    fn new_with_mask_and_linear(
+        commitment: Commitment,
+        context: &Ntp05Context,
+        sspj_mask: Option<[u32; 32]>,
+        linear_payload: [u32; 4],
+    ) -> Self {
+        Self {
+            commitment: core::array::from_fn(|i| Val::new(commitment[i])),
+            header: ntp05_header(context),
+            sspj_mask,
+            linear_payload: Some(linear_payload),
         }
     }
 }
 
 impl BaseAir<Val> for OpeningAir {
     fn width(&self) -> usize {
-        OPENING_TRACE_WIDTH
+        OPENING_TRACE_WIDTH + if self.linear_payload.is_some() { 4 } else { 0 }
     }
 
     fn num_periodic_columns(&self) -> usize {
-        OPENING_PERIODIC_COLUMNS + if self.sspj_mask.is_some() { 32 } else { 0 }
+        OPENING_PERIODIC_COLUMNS
+            + if self.sspj_mask.is_some() { 32 } else { 0 }
+            + if self.linear_payload.is_some() { 12 } else { 0 }
     }
 
     fn periodic_columns(&self) -> Cow<'_, [Vec<Val>]> {
@@ -696,6 +732,22 @@ impl BaseAir<Val> for OpeningAir {
                 columns[OPENING_PERIODIC_COLUMNS + k][row] = Val::ONE;
             }
         }
+        if self.linear_payload.is_some() {
+            let coeffs = ntp_linear_projection_matrix();
+            let coef_base = OPENING_PERIODIC_COLUMNS + if self.sspj_mask.is_some() { 32 } else { 0 };
+            for j in 0..4usize {
+                for slot in 0..3usize {
+                    let col = coef_base + j * 3 + slot;
+                    if slot == 0 {
+                        columns[col][3 * OPENING_BLOCK_ROWS] = Val::new(coeffs[j][0]);
+                    }
+                    for block in 4..=24usize {
+                        let coord = 1 + (block - 4) * 3 + slot;
+                        columns[col][block * OPENING_BLOCK_ROWS] = Val::new(coeffs[j][coord]);
+                    }
+                }
+            }
+        }
         Cow::Owned(columns)
     }
 }
@@ -707,10 +759,21 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
         let p: [AB::Expr; OPENING_PERIODIC_COLUMNS] =
             core::array::from_fn(|i| all_periodic[i].clone());
 
-        let (x, s1, s2, s3, s4, absorb, bits, need, next_x, next_absorb) = {
+        let (x, s1, s2, s3, s4, absorb, bits, need, next_x, next_absorb, acc_cur, acc_next) = {
             let main = builder.main();
             let current = main.current_slice();
             let next = main.next_slice();
+            let (acc_cur, acc_next) = if self.linear_payload.is_some() {
+                (
+                    core::array::from_fn::<AB::Expr, 4, _>(|j| current[COL_ACC + j].into()),
+                    core::array::from_fn::<AB::Expr, 4, _>(|j| next[COL_ACC + j].into()),
+                )
+            } else {
+                (
+                    core::array::from_fn::<AB::Expr, 4, _>(|_| AB::Expr::from(Val::ZERO)),
+                    core::array::from_fn::<AB::Expr, 4, _>(|_| AB::Expr::from(Val::ZERO)),
+                )
+            };
             (
                 core::array::from_fn::<AB::Expr, NTP05_POSEIDON2_WIDTH, _>(|i| {
                     current[COL_STATE_IN + i].into()
@@ -734,6 +797,8 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
                     next[COL_STATE_IN + i].into()
                 }),
                 core::array::from_fn::<AB::Expr, 15, _>(|i| next[COL_ABSORB + i].into()),
+                acc_cur,
+                acc_next,
             )
         };
         let zero = AB::Expr::from(Val::ZERO);
@@ -883,6 +948,42 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
             }
         }
 
+        // Optional linear-payload binding: accumulate public projections of all 64 signed
+        // coordinate words across coordinate absorption blocks and match the public payload.
+        if let Some(payload) = self.linear_payload {
+            let coef_base = OPENING_PERIODIC_COLUMNS + if self.sspj_mask.is_some() { 32 } else { 0 };
+            let p_mod = BABYBEAR_PRIME as u64;
+            let pow2 = |bit: usize| -> Val {
+                let v = (1u64 << bit) % p_mod;
+                Val::new(v as u32)
+            };
+            let slot_word = |slot: usize| -> AB::Expr {
+                let mut value = AB::Expr::from(Val::ZERO);
+                for bit in 0..32usize {
+                    value = value + bits[slot * 32 + bit].clone() * pow2(bit);
+                }
+                // Two's-complement signed i32 value: subtract 2^32 when the sign bit is set.
+                value - bits[slot * 32 + 31].clone() * pow2(32)
+            };
+            for j in 0..4usize {
+                let mut first = builder.when_first_row();
+                first.assert_zero(acc_cur[j].clone());
+                let mut delta = AB::Expr::from(Val::ZERO);
+                for slot in 0..3usize {
+                    let coef = all_periodic[coef_base + j * 3 + slot].clone();
+                    delta = delta + coef * slot_word(slot);
+                }
+                {
+                    let mut transition = builder.when_transition();
+                    transition.assert_zero(
+                        acc_next[j].clone() - acc_cur[j].clone() - delta,
+                    );
+                }
+                let mut last = builder.when_last_row();
+                last.assert_eq(acc_cur[j].clone(), AB::Expr::from(Val::new(payload[j])));
+            }
+        }
+
         {
             let mut last = builder.when_last_row();
             for lane in 0..8 {
@@ -892,8 +993,15 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
     }
 }
 
-fn fill_word_bits(trace: &mut [Val], row: usize, slot: usize, word: u32) {
-    let base = row * OPENING_TRACE_WIDTH + COL_BITS + slot * 32;
+fn signed_word_contribution(coeff: u32, word: u32) -> u64 {
+    let signed = word as i32 as i64;
+    let p = BABYBEAR_PRIME as i64;
+    let prod = ((coeff as i64 % p) * (signed % p)) % p;
+    ((prod + p) as u64) % BABYBEAR_PRIME as u64
+}
+
+fn fill_word_bits_stride(trace: &mut [Val], row: usize, stride: usize, slot: usize, word: u32) {
+    let base = row * stride + COL_BITS + slot * 32;
     for bit in 0..32 {
         if ((word >> bit) & 1) == 1 {
             trace[base + bit] = Val::ONE;
@@ -902,29 +1010,44 @@ fn fill_word_bits(trace: &mut [Val], row: usize, slot: usize, word: u32) {
     let b30 = (word >> 30) & 1;
     let b31 = (word >> 31) & 1;
     if b30 == 1 && b31 == 0 {
-        trace[row * OPENING_TRACE_WIDTH + COL_NEED + slot] = Val::ONE;
+        trace[row * stride + COL_NEED + slot] = Val::ONE;
     }
 }
+
 
 /// Build the 1024-row trace for an opening proof from canonical coordinate words.
 pub fn opening_trace(
     words: &[u32; NTP05_COORDS],
     context: &Ntp05Context,
 ) -> RowMajorMatrix<Val> {
+    opening_trace_ext(words, context, None)
+}
+
+/// Build a trace, optionally appending 4 accumulator columns for the v0.7 linear statement.
+fn opening_trace_ext(
+    words: &[u32; NTP05_COORDS],
+    context: &Ntp05Context,
+    linear_payload: Option<[u32; 4]>,
+) -> RowMajorMatrix<Val> {
+    let stride = if linear_payload.is_some() {
+        OPENING_TRACE_WIDTH + 4
+    } else {
+        OPENING_TRACE_WIDTH
+    };
     let blocks = ntp05_absorb_blocks(words, context);
-    let mut trace = vec![Val::ZERO; OPENING_TRACE_HEIGHT * OPENING_TRACE_WIDTH];
+    let mut trace = vec![Val::ZERO; OPENING_TRACE_HEIGHT * stride];
 
     for block in 0..OPENING_ACTIVE_BLOCKS {
         let row = block * OPENING_BLOCK_ROWS;
         for lane in 0..15 {
-            trace[row * OPENING_TRACE_WIDTH + COL_ABSORB + lane] = blocks[block][lane];
+            trace[row * stride + COL_ABSORB + lane] = blocks[block][lane];
         }
         if block == 3 {
-            fill_word_bits(&mut trace, row, 0, words[0]);
+            fill_word_bits_stride(&mut trace, row, stride, 0, words[0]);
         } else if block >= 4 {
             for slot in 0..3 {
                 let coordinate = 1 + (block - 4) * 3 + slot;
-                fill_word_bits(&mut trace, row, slot, words[coordinate]);
+                fill_word_bits_stride(&mut trace, row, stride, slot, words[coordinate]);
             }
         }
     }
@@ -941,17 +1064,17 @@ pub fn opening_trace(
         let base = block * OPENING_BLOCK_ROWS;
         // Row 0: permutation input (before the initial external linear layer).
         for lane in 0..NTP05_POSEIDON2_WIDTH {
-            trace[(base) * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] = state[lane];
+            trace[base * stride + COL_STATE_IN + lane] = state[lane];
         }
         // Row 1: state after the initial external linear layer, entering round 0.
         for lane in 0..NTP05_POSEIDON2_WIDTH {
-            trace[(base + 1) * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] = pre[lane];
+            trace[(base + 1) * stride + COL_STATE_IN + lane] = pre[lane];
         }
         // Rows 2..=21: inputs of Poseidon rounds 1..=20.
         for round in 1..OPENING_ROUNDS {
             let row = base + 1 + round;
             for lane in 0..NTP05_POSEIDON2_WIDTH {
-                trace[row * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] =
+                trace[row * stride + COL_STATE_IN + lane] =
                     rounds.rounds[round].input[lane];
             }
         }
@@ -959,7 +1082,7 @@ pub fn opening_trace(
         for row_offset in OPENING_ROUNDS + 1..OPENING_BLOCK_ROWS {
             let row = base + row_offset;
             for lane in 0..NTP05_POSEIDON2_WIDTH {
-                trace[row * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] = state[lane];
+                trace[row * stride + COL_STATE_IN + lane] = state[lane];
             }
         }
     }
@@ -968,7 +1091,7 @@ pub fn opening_trace(
         for row_offset in 0..OPENING_BLOCK_ROWS {
             let row = base + row_offset;
             for lane in 0..NTP05_POSEIDON2_WIDTH {
-                trace[row * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] = state[lane];
+                trace[row * stride + COL_STATE_IN + lane] = state[lane];
             }
         }
     }
@@ -987,19 +1110,57 @@ pub fn opening_trace(
             let rc = poseidon_round
                 .map(|r| round_rc(r, lane))
                 .unwrap_or(Val::ZERO);
-            let input = trace[row * OPENING_TRACE_WIDTH + COL_STATE_IN + lane] + rc;
+            let input = trace[row * stride + COL_STATE_IN + lane] + rc;
             let x2 = input * input;
             let x3 = x2 * input;
             let x6 = x3 * x3;
             let x7 = x6 * input;
-            let base = row * OPENING_TRACE_WIDTH;
+            let base = row * stride;
             trace[base + COL_SBOX1 + lane] = x2;
             trace[base + COL_SBOX2 + lane] = x3;
             trace[base + COL_SBOX3 + lane] = x6;
             trace[base + COL_SBOX4 + lane] = x7;
         }
     }
-    RowMajorMatrix::new(trace, OPENING_TRACE_WIDTH)
+    if let Some(payload) = linear_payload {
+        let coeffs = ntp_linear_projection_matrix();
+        // Progressive accumulation: row r holds the sum over coordinate start rows before r.
+        let mut start_value: Vec<Option<[u64; 4]>> = vec![None; OPENING_TRACE_HEIGHT];
+        start_value[3 * OPENING_BLOCK_ROWS] = {
+            let mut v = [0u64; 4];
+            for j in 0..4 {
+                v[j] = signed_word_contribution(coeffs[j][0], words[0]);
+            }
+            Some(v)
+        };
+        for block in 4..=24usize {
+            let mut v = [0u64; 4];
+            for slot in 0..3 {
+                let coord = 1 + (block - 4) * 3 + slot;
+                for j in 0..4 {
+                    v[j] += signed_word_contribution(coeffs[j][coord], words[coord]);
+                }
+            }
+            start_value[block * OPENING_BLOCK_ROWS] = Some(v);
+        }
+        let mut acc = [0u64; 4];
+        for row in 0..OPENING_TRACE_HEIGHT {
+            for j in 0..4 {
+                trace[row * stride + COL_ACC + j] = Val::new((acc[j] % BABYBEAR_PRIME as u64) as u32);
+            }
+            if row == OPENING_TRACE_HEIGHT - 1 {
+                break;
+            }
+            if let Some(add) = start_value[row] {
+                for j in 0..4 {
+                    acc[j] += add[j];
+                }
+            }
+        }
+        let check = core::array::from_fn::<u32, 4, _>(|j| (acc[j] % BABYBEAR_PRIME as u64) as u32);
+        debug_assert_eq!(check, payload);
+    }
+    RowMajorMatrix::new(trace, stride)
 }
 
 type OpeningChallenge = BinomialExtensionField<Val, 4>;
@@ -1082,11 +1243,25 @@ fn prove_with_config_mask(
     commitment: Commitment,
     sspj_mask: Option<[u32; 32]>,
 ) -> Result<Vec<u8>, String> {
-    let air = match sspj_mask {
-        Some(mask) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
-        None => OpeningAir::new(commitment, context),
+    prove_with_config_extras(config, words, context, commitment, sspj_mask, None)
+}
+
+fn prove_with_config_extras(
+    config: &OpeningConfig,
+    words: &[u32; NTP05_COORDS],
+    context: &Ntp05Context,
+    commitment: Commitment,
+    sspj_mask: Option<[u32; 32]>,
+    linear_payload: Option<[u32; 4]>,
+) -> Result<Vec<u8>, String> {
+    let air = match (sspj_mask, linear_payload) {
+        (mask, Some(payload)) => {
+            OpeningAir::new_with_mask_and_linear(commitment, context, mask, payload)
+        }
+        (Some(mask), None) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
+        (None, None) => OpeningAir::new(commitment, context),
     };
-    let trace = opening_trace(words, context);
+    let trace = opening_trace_ext(words, context, linear_payload);
     let proof = p3_uni_stark::prove(config, &air, trace, &[])
         .map_err(|error| format!("v0.5 proof generation failed: {error}"))?;
     let binary = bincode::serialize(&proof)
@@ -1186,10 +1361,24 @@ fn verify_with_config_mask(
     proof_bytes: &[u8],
     sspj_mask: Option<[u32; 32]>,
 ) -> Result<(), String> {
+    verify_with_config_extras(config, commitment, context, proof_bytes, sspj_mask, None)
+}
+
+fn verify_with_config_extras(
+    config: &OpeningConfig,
+    commitment: Commitment,
+    context: &Ntp05Context,
+    proof_bytes: &[u8],
+    sspj_mask: Option<[u32; 32]>,
+    linear_payload: Option<[u32; 4]>,
+) -> Result<(), String> {
     let proof = decode_proof_bytes(proof_bytes)?;
-    let air = match sspj_mask {
-        Some(mask) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
-        None => OpeningAir::new(commitment, context),
+    let air = match (sspj_mask, linear_payload) {
+        (mask, Some(payload)) => {
+            OpeningAir::new_with_mask_and_linear(commitment, context, mask, payload)
+        }
+        (Some(mask), None) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
+        (None, None) => OpeningAir::new(commitment, context),
     };
     verify(config, &air, &proof, &[])
         .map_err(|error| format!("v0.5 proof verification failed: {error}"))
@@ -1284,6 +1473,63 @@ pub(crate) fn verify_opening_with_sspj_mask(
     }
     let config = opening_config()?;
     verify_with_config_mask(&config, *commitment, context, &proof.0, Some(sspj_mask))
+}
+
+/// Prove opening + fixed SSPJ mask + a public linear payload relation (v0.7 statement).
+pub(crate) fn prove_opening_with_mask_and_linear(
+    vector: &[f64; NTP05_COORDS],
+    context: &Ntp05Context,
+    sspj_mask: [u32; 32],
+    linear_payload: [u32; 4],
+) -> Result<(Commitment, Ntp05Proof), String> {
+    let words = canonical_words(vector)?;
+    for k in 0..32usize {
+        if words[32 + k] != sspj_mask[k] {
+            return Err(format!("v0.7 coordinate {} does not match the SSPJ mask", 32 + k));
+        }
+    }
+    if linear_payload.iter().any(|w| *w >= BABYBEAR_PRIME) {
+        return Err("v0.7 linear payload contains a non-canonical BabyBear word".to_string());
+    }
+    let commitment = ntp05_commitment(vector, context)?;
+    let config = opening_config()?;
+    let bytes = prove_with_config_extras(
+        &config,
+        &words,
+        context,
+        commitment,
+        Some(sspj_mask),
+        Some(linear_payload),
+    )?;
+    Ok((commitment, Ntp05Proof(bytes)))
+}
+
+/// Verify an opening + SSPJ mask + public linear payload relation (v0.7 statement).
+pub(crate) fn verify_opening_with_mask_and_linear(
+    commitment: &Commitment,
+    context: &Ntp05Context,
+    proof: &Ntp05Proof,
+    sspj_mask: [u32; 32],
+    linear_payload: [u32; 4],
+) -> Result<(), String> {
+    if linear_payload.iter().any(|w| *w >= BABYBEAR_PRIME) {
+        return Err("v0.7 linear payload contains a non-canonical BabyBear word".to_string());
+    }
+    if proof.0.len() > MAX_NTP05_PROOF_BYTES {
+        return Err(format!(
+            "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+            proof.0.len()
+        ));
+    }
+    let config = opening_config()?;
+    verify_with_config_extras(
+        &config,
+        *commitment,
+        context,
+        &proof.0,
+        Some(sspj_mask),
+        Some(linear_payload),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------

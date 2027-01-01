@@ -604,6 +604,15 @@ function runV06() {
     f[5] = 0x1e;
     try { ntp.parseNtp06Header(f); return false; } catch (_) { return true; }
   });
+  add('v07_linear_payload_conformance', () => {
+    const vec = new Array(32).fill(0).map((_, i) => (i - 16) * 0.03125).concat(ntp.ntp06MaskF64());
+    const payload = ntp.ntp07PayloadWords(vec);
+    return payload.length === 4
+      && payload[0] === 248348048
+      && payload[1] === 375345159
+      && payload[2] === 502342270
+      && payload[3] === 629339381;
+  });
   const failed = checks.filter((c) => !c.ok);
   return { total: checks.length, passed: checks.length - failed.length, failed: failed.length, checks, failures: failed };
 }

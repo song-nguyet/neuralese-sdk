@@ -172,3 +172,6 @@ Limits:
    deterministic commitment/header/view checks.
 5. **No silent cross-version acceptance.** v0.5 verifiers reject `0x07`; v0.6 verifiers reject
    `0x06`; flags/version are exact; v0.4 bytes are untouched.
+6. Opt-in **NTP v0.7 (`0x08`)** extends v0.6 with an exact linear projection binding on a
+   field-canonical four-word payload; see [`NTP-v0.7.md`](./NTP-v0.7.md). It is not the f32 MERA
+   payload.

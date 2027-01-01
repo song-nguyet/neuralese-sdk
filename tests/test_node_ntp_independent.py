@@ -40,8 +40,8 @@ class TestNodeIndependentInterop(unittest.TestCase):
         proofs = report["v05"]["proof_vectors"]
         self.assertTrue(proofs)
         self.assertTrue(all(p["commitment_matches"] for p in proofs))
-        self.assertEqual(report["v06"]["total"], 5)
-        self.assertEqual(report["v06"]["passed"], 5)
+        self.assertEqual(report["v06"]["total"], 6)
+        self.assertEqual(report["v06"]["passed"], 6)
         self.assertEqual(report["v06"]["failed"], 0)
 
 

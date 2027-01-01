@@ -69,8 +69,6 @@ pub fn ntp06_sspj_mask() -> ([u32; 32], [f64; 32]) {
 
 #[cfg(test)]
 mod mask_derivation {
-    use super::*;
-
     pub(super) fn canonical_mask_word(x: f64) -> Option<u32> {
 
     let scaled = x * ((1u64 << 28) as f64);
