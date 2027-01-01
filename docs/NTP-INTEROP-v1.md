@@ -81,3 +81,21 @@ claim `interoperable` until an independently authored implementation:
 
 An external adapter can implement `execute(vector, corpus) -> dict` matching the operation model
 above and be passed to `neuralese_sdk.ntp_interop.run_conformance(corpus, target=...)`.
+
+## Third-language cross-check (Node.js/OpenSSL, author-written)
+
+`node/ntp.js` + `scripts/run_node_ntp_independent.js` implement NTP v0.1–v0.4 (including
+handshake, directional AEAD, epoch rotation, replay windows, and counter-state reload) and the
+deterministic v0.5 canonical/Poseidon2-commitment/frame-header/AEAD paths in JavaScript, using
+Node.js built-in `crypto` (OpenSSL) plus pure-JS RFC 8439 Poly1305/ChaCha20-HKDF pieces. They share
+no code with the Rust or Python implementations and pass all 92 v0.1–v0.4 vectors plus all 17 v0.5
+vectors and the v0.5 proof-vector commitment checks:
+
+```bash
+node scripts/run_node_ntp_independent.js
+```
+
+**Provenance / independence caveat:** this Node implementation is also AI-authored in this
+repository (not an external third-party implementation), so it does **not** satisfy the badge rule
+above and is recorded only as a third-language cross-check against shared spec bugs. It is not a
+security audit; STARK proof verification remains in the Rust Plonky3 backend.
