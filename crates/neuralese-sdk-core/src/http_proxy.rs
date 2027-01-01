@@ -53,7 +53,9 @@ use crate::ntp_v05::{
     verify_v05_frame_proof, MAX_NTP05_PROOF_BYTES, NTP05_COORDS, NTP05_FRAME_HEADER_LEN,
     NTP05_TRAILER_LEN,
 };
-use crate::pq_hybrid::{server_accept_hybrid_offer, PqHybridClientOffer, PqHybridServerPrekey};
+use crate::pq_hybrid::{
+    PqHybridClientOffer, PqHybridPrekeyManager, PQ_PREKEY_DEFAULT_TTL_SECS,
+};
 use crate::x25519::zeroize_bytes;
 
 const DEFAULT_NTP2_KEY: u64 = 0x2026_1216_CAFE_BEEF;
@@ -386,7 +388,7 @@ pub struct ProxyState {
     audit: Mutex<FirewallAuditState>,
     counter_state_path: Option<PathBuf>,
     audit_log_path: Option<PathBuf>,
-    pq_prekey: PqHybridServerPrekey,
+    pq_prekey: Mutex<PqHybridPrekeyManager>,
 }
 
 impl Default for ProxyState {
@@ -734,8 +736,13 @@ impl ProxyState {
             audit: Mutex::new(FirewallAuditState::default()),
             counter_state_path,
             audit_log_path: None,
-            pq_prekey: PqHybridServerPrekey::generate()
+            pq_prekey: Mutex::new(
+                PqHybridPrekeyManager::new(
+                    PQ_PREKEY_DEFAULT_TTL_SECS,
+                    (now_unix_ms() / 1000) as u64,
+                )
                 .expect("OS RNG unavailable for NTP PQ prekey generation"),
+            ),
         }
     }
 
@@ -778,7 +785,13 @@ impl ProxyState {
             audit: Mutex::new(audit),
             counter_state_path,
             audit_log_path: validated_audit_path,
-            pq_prekey: PqHybridServerPrekey::generate().map_err(|e| format!("PQ prekey generation failed: {e}"))?,
+            pq_prekey: Mutex::new(
+                PqHybridPrekeyManager::new(
+                    PQ_PREKEY_DEFAULT_TTL_SECS,
+                    (now_unix_ms() / 1000) as u64,
+                )
+                .map_err(|e| format!("PQ prekey generation failed: {e}"))?,
+            ),
         })
     }
 
@@ -1400,6 +1413,8 @@ fn is_operational_route(method: &str, route_path: &str) -> bool {
                 | "/v2/ntp04-rotate"
                 | "/v2/ntp-pq-prekey"
                 | "/v2/ntp-pq-handshake"
+                | "/v2/ntp-pq-rotate"
+                | "/v2/ntp-pq-revoke"
                 | "/v2/ntp05-pack"
                 | "/v2/ntp05-verify-unpack"
                 | "/v2/ntp2-pack"
@@ -3097,9 +3112,52 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     if method == "POST" && path == "/v2/ntp-pq-prekey" {
+        let now = (now_unix_ms() / 1000) as u64;
+        let (bundle, bundle_bytes) = match state.pq_prekey.lock() {
+            Ok(mut mgr) => {
+                if let Err(e) = mgr.ensure_fresh(now) {
+                    return http_json_response_ext(
+                        "500 Internal Server Error",
+                        "NTP-PQ-Prekey-Failed",
+                        &format!("{{\"prekey_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                        allowed_origin,
+                        "",
+                    );
+                }
+                let bundle = mgr.active_bundle().clone();
+                match bundle.to_bytes() {
+                    Ok(bytes) => (bundle, bytes),
+                    Err(e) => {
+                        return http_json_response_ext(
+                            "500 Internal Server Error",
+                            "NTP-PQ-Prekey-Failed",
+                            &format!("{{\"prekey_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                            allowed_origin,
+                            "",
+                        );
+                    }
+                }
+            }
+            Err(_) => {
+                return http_json_response_ext(
+                    "500 Internal Server Error",
+                    "NTP-PQ-Prekey-Failed",
+                    "{\"prekey_ok\":false,\"error\":\"prekey lock poisoned\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
         let json = format!(
-            "{{\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"mlkem_ek_hex\":\"{}\",\"basis_descriptor_hex\":\"{}\",\"psk_required\":true}}",
-            hex_encode(state.pq_prekey.mlkem_public_bytes()),
+            "{{\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"signature_algorithm\":\"ML-DSA-65\",\"prekey_id\":{},\"issued_unix\":{},\"expires_unix\":{},\"mlkem_ek_hex\":\"{}\",\"signing_public_key_hex\":\"{}\",\"signature_hex\":\"{}\",\"signing_key_fingerprint_hex\":\"{}\",\"bundle_hex\":\"{}\",\"basis_descriptor_hex\":\"{}\",\"psk_required\":true}}",
+            bundle.prekey_id,
+            bundle.issued_unix,
+            bundle.expires_unix,
+            hex_encode(&bundle.mlkem_ek),
+            hex_encode(&bundle.signing_public_key),
+            hex_encode(&bundle.signature),
+            hex_encode(&bundle.signing_key_fingerprint()),
+            hex_encode(&bundle_bytes),
             hex_encode(DEFAULT_BASIS_DESCRIPTOR)
         );
         return http_json_response_ext("200 OK", "NTP-PQ-Prekey", &json, allowed_origin, "");
@@ -3127,6 +3185,15 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-Session-Id", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
             }
         };
+        let prekey_id = match json_opt_u64(&obj, "prekey_id") {
+            Ok(Some(v)) => v,
+            Ok(None) => {
+                return http_json_response_ext("400 Bad Request", "NTP-PQ-Missing-Prekey-Id", "{\"handshake_ok\":false,\"error\":\"missing prekey_id\"}", allowed_origin, "");
+            }
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-Prekey-Id", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
         let (Ok(Some(cp_hex)), Ok(Some(cn_hex)), Ok(Some(ct_hex))) = (
             json_opt_str(&obj, "c_pub_hex"),
             json_opt_str(&obj, "c_nonce_hex"),
@@ -3151,10 +3218,33 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 return http_json_response_ext(status, tag, &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&msg)), allowed_origin, "");
             }
         };
-        let (sess, reply, tr) = match server_accept_hybrid_offer(&state.pq_prekey, &offer, DEFAULT_BASIS_DESCRIPTOR, &psk) {
-            Ok(v) => v,
-            Err(e) => {
-                return http_json_response_ext("400 Bad Request", "NTP-PQ-Handshake-Rejected", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+        let now = (now_unix_ms() / 1000) as u64;
+        let (sess, reply, tr) = match state.pq_prekey.lock() {
+            Ok(mut mgr) => {
+                if let Err(e) = mgr.ensure_fresh(now) {
+                    return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Handshake-Rejected", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                }
+                let active_id = mgr.active_bundle().prekey_id;
+                if prekey_id != active_id {
+                    return http_json_response_ext(
+                        "409 Conflict",
+                        "NTP-PQ-Stale-Prekey",
+                        &format!(
+                            "{{\"handshake_ok\":false,\"error\":\"prekey_id {prekey_id} is not the active unexpired prekey (active={active_id}); fetch /v2/ntp-pq-prekey again\"}}"
+                        ),
+                        allowed_origin,
+                        "",
+                    );
+                }
+                match mgr.accept_offer(prekey_id, &offer, DEFAULT_BASIS_DESCRIPTOR, &psk, now) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return http_json_response_ext("400 Bad Request", "NTP-PQ-Handshake-Rejected", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                    }
+                }
+            }
+            Err(_) => {
+                return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Handshake-Rejected", "{\"handshake_ok\":false,\"error\":\"prekey lock poisoned\"}", allowed_origin, "");
             }
         };
         let auth_label = if tr.auth_mode == 1 { "PSK-bound" } else { "unauth-ephemeral" };
@@ -3174,12 +3264,104 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         } else {
             return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Handshake-Rejected", "{\"handshake_ok\":false,\"error\":\"session lock poisoned\"}", allowed_origin, "");
         }
-        state.record_audit(config, "/v2/ntp-pq-handshake", "PQ_HYBRID_AWAITING_C_CONFIRM", 0, 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={} kex=X25519+ML-KEM-768", tr.session_id), "pack");
+        state.record_audit(config, "/v2/ntp-pq-handshake", "PQ_HYBRID_AWAITING_C_CONFIRM", 0, 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={} prekey_id={prekey_id} kex=X25519+ML-KEM-768", tr.session_id), "pack");
         let json = format!(
-            "{{\"handshake_ok\":true,\"confirmed\":false,\"c_confirm_required\":true,\"confirm_endpoint\":\"/v2/ntp04-confirm\",\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"session_key\":\"{}\",\"session_id\":{},\"auth_mode\":\"{auth_label}\",\"basis_id\":\"0x{:016x}\",\"s_pub_hex\":\"{}\",\"s_nonce_hex\":\"{}\",\"s_confirm_hex\":\"{}\",\"transcript_hash_hex\":\"{}\"}}",
+            "{{\"handshake_ok\":true,\"confirmed\":false,\"c_confirm_required\":true,\"confirm_endpoint\":\"/v2/ntp04-confirm\",\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"prekey_id\":{prekey_id},\"session_key\":\"{}\",\"session_id\":{},\"auth_mode\":\"{auth_label}\",\"basis_id\":\"0x{:016x}\",\"s_pub_hex\":\"{}\",\"s_nonce_hex\":\"{}\",\"s_confirm_hex\":\"{}\",\"transcript_hash_hex\":\"{}\"}}",
             json_escape(&session_key), tr.session_id, tr.basis_id, hex_encode(&reply.s_pub), hex_encode(&reply.s_nonce), hex_encode(&reply.s_confirm), hex_encode(&tr.transcript_hash)
         );
         return http_json_response_ext("200 OK", "NTP-PQ-Pending-Confirm", &json, allowed_origin, "");
+    }
+
+    if method == "POST" && path == "/v2/ntp-pq-rotate" {
+        if let Err(e) = parse_json_object(body) {
+            return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-JSON", &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+        }
+        let now = (now_unix_ms() / 1000) as u64;
+        let (bundle, bundle_bytes) = match state.pq_prekey.lock() {
+            Ok(mut mgr) => {
+                if let Err(e) = mgr.rotate(now) {
+                    return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Rotate-Failed", &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                }
+                let bundle = mgr.active_bundle().clone();
+                match bundle.to_bytes() {
+                    Ok(bytes) => (bundle, bytes),
+                    Err(e) => {
+                        return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Rotate-Failed", &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                    }
+                }
+            }
+            Err(_) => {
+                return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Rotate-Failed", "{\"rotated\":false,\"error\":\"prekey lock poisoned\"}", allowed_origin, "");
+            }
+        };
+        state.record_audit(config, "/v2/ntp-pq-rotate", "PQ_PREKEY_ROTATED", 0, 0, 200, elapsed_ms(started_at), format!("prekey_id={} expires_unix={}", bundle.prekey_id, bundle.expires_unix), "pack");
+        let json = format!(
+            "{{\"rotated\":true,\"prekey_id\":{},\"issued_unix\":{},\"expires_unix\":{},\"signing_key_fingerprint_hex\":\"{}\",\"bundle_hex\":\"{}\"}}",
+            bundle.prekey_id,
+            bundle.issued_unix,
+            bundle.expires_unix,
+            hex_encode(&bundle.signing_key_fingerprint()),
+            hex_encode(&bundle_bytes)
+        );
+        return http_json_response_ext("200 OK", "NTP-PQ-Rotated", &json, allowed_origin, "");
+    }
+
+    if method == "POST" && path == "/v2/ntp-pq-revoke" {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-JSON", &format!("{{\"revoked\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let requested_id = match json_opt_u64(&obj, "prekey_id") {
+            Ok(v) => v,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-Prekey-Id", &format!("{{\"revoked\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let now = (now_unix_ms() / 1000) as u64;
+        let (revoked_id, bundle, bundle_bytes) = match state.pq_prekey.lock() {
+            Ok(mut mgr) => {
+                let active_id = mgr.active_bundle().prekey_id;
+                let target = requested_id.unwrap_or(active_id);
+                if target != active_id {
+                    return http_json_response_ext(
+                        "409 Conflict",
+                        "NTP-PQ-Stale-Prekey",
+                        &format!("{{\"revoked\":false,\"error\":\"prekey_id {target} is not the active prekey (active={active_id})\"}}"),
+                        allowed_origin,
+                        "",
+                    );
+                }
+                let (revoked_id, _new_id) = match mgr.revoke_and_rotate(target, now) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return http_json_response_ext("400 Bad Request", "NTP-PQ-Revoke-Rejected", &format!("{{\"revoked\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                    }
+                };
+                let bundle = mgr.active_bundle().clone();
+                match bundle.to_bytes() {
+                    Ok(bytes) => (revoked_id, bundle, bytes),
+                    Err(e) => {
+                        return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Revoke-Failed", &format!("{{\"revoked\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                    }
+                }
+            }
+            Err(_) => {
+                return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Revoke-Failed", "{\"revoked\":false,\"error\":\"prekey lock poisoned\"}", allowed_origin, "");
+            }
+        };
+        state.record_audit(config, "/v2/ntp-pq-revoke", "PQ_PREKEY_REVOKED", 0, 0, 200, elapsed_ms(started_at), format!("revoked_prekey_id={revoked_id} new_prekey_id={}", bundle.prekey_id), "pack");
+        let json = format!(
+            "{{\"revoked\":true,\"revoked_prekey_id\":{},\"prekey_id\":{},\"issued_unix\":{},\"expires_unix\":{},\"signing_key_fingerprint_hex\":\"{}\",\"bundle_hex\":\"{}\"}}",
+            revoked_id,
+            bundle.prekey_id,
+            bundle.issued_unix,
+            bundle.expires_unix,
+            hex_encode(&bundle.signing_key_fingerprint()),
+            hex_encode(&bundle_bytes)
+        );
+        return http_json_response_ext("200 OK", "NTP-PQ-Revoked", &json, allowed_origin, "");
     }
 
     if method == "POST" && path == "/v2/ntp04-pack" {
@@ -7069,6 +7251,48 @@ mod tests {
     }
 
 
+    fn pq_handshake_body(
+        bundle: &crate::pq_hybrid::PqPrekeyBundle,
+        now_unix: u64,
+        pin: [u8; 32],
+        c_priv: [u8; 32],
+        c_nonce: [u8; 32],
+    ) -> (String, crate::pq_hybrid::PqHybridClientState) {
+        let (offer, state) = crate::pq_hybrid::client_hybrid_offer_from_bundle(
+            bundle,
+            now_unix,
+            Some(pin),
+            &c_priv,
+            &c_nonce,
+        )
+        .unwrap();
+        (
+            format!(
+                "{{\"prekey_id\":{},\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\",\"mlkem_ct_hex\":\"{}\"}}",
+                bundle.prekey_id,
+                hex_encode(&offer.c_pub),
+                hex_encode(&offer.c_nonce),
+                hex_encode(&offer.mlkem_ct)
+            ),
+            state,
+        )
+    }
+
+    fn pq_prekey_bundle_from_resp(resp: &str) -> (crate::pq_hybrid::PqPrekeyBundle, [u8; 32]) {
+        let bundle_bytes = hex_decode(&extract_json_str(resp, "bundle_hex")).unwrap();
+        let bundle = crate::pq_hybrid::PqPrekeyBundle::from_bytes(&bundle_bytes).unwrap();
+        let pin_vec = hex_decode(&extract_json_str(resp, "signing_key_fingerprint_hex")).unwrap();
+        let pin: [u8; 32] = pin_vec.try_into().unwrap();
+        assert_eq!(bundle.signing_key_fingerprint(), pin);
+        assert_eq!(bundle.prekey_id, extract_json_u64(resp, "prekey_id"));
+        let (_, body) = resp.split_once("\r\n\r\n").unwrap();
+        let obj = parse_json_object(body).unwrap();
+        if let Ok(Some(ek_hex)) = json_opt_str(&obj, "mlkem_ek_hex") {
+            assert_eq!(hex_decode(ek_hex).unwrap(), bundle.mlkem_ek);
+        }
+        (bundle, pin)
+    }
+
     #[test]
     fn test_pq_hybrid_http_handshake_establishes_working_session() {
         let cfg = auth_config("tok-pq");
@@ -7080,16 +7304,12 @@ mod tests {
         );
         assert!(prekey_resp.starts_with("HTTP/1.1 200 OK"), "{prekey_resp}");
         assert!(prekey_resp.contains("X25519+ML-KEM-768"));
-        let ek = hex_decode(&extract_json_str(&prekey_resp, "mlkem_ek_hex")).unwrap();
-        let c_priv = [0x61u8; 32];
-        let c_nonce = [0x62u8; 32];
-        let (offer, client_state) = crate::pq_hybrid::client_hybrid_offer(&ek, &c_priv, &c_nonce).unwrap();
-        let body = format!(
-            "{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\",\"mlkem_ct_hex\":\"{}\"}}",
-            hex_encode(&offer.c_pub),
-            hex_encode(&offer.c_nonce),
-            hex_encode(&offer.mlkem_ct)
-        );
+        assert!(prekey_resp.contains("\"signature_algorithm\":\"ML-DSA-65\""));
+        let (bundle, pin) = pq_prekey_bundle_from_resp(&prekey_resp);
+        let now = (now_unix_ms() / 1000) as u64;
+        bundle.verify_at(now, Some(pin)).unwrap();
+        assert!(bundle.expires_unix > bundle.issued_unix);
+        let (body, client_state) = pq_handshake_body(&bundle, now, pin, [0x61u8; 32], [0x62u8; 32]);
         let hs = handle_http_request_with_state(
             &format!(
                 "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq\r\nX-Neuralese-Session-Id: sess-pq\r\n\r\n{body}"
@@ -7100,6 +7320,7 @@ mod tests {
         assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
         assert!(hs.contains("\"kex\":\"X25519+ML-KEM-768\""));
         assert!(hs.contains("\"c_confirm_required\":true"));
+        assert_eq!(extract_json_u64(&hs, "prekey_id"), bundle.prekey_id);
         let reply = crate::pq_hybrid::PqHybridServerReply {
             s_pub: hex_decode(&extract_json_str(&hs, "s_pub_hex")).unwrap().try_into().unwrap(),
             s_nonce: hex_decode(&extract_json_str(&hs, "s_nonce_hex")).unwrap().try_into().unwrap(),
@@ -7134,6 +7355,163 @@ mod tests {
         );
         assert!(verify.starts_with("HTTP/1.1 200 OK"), "{verify}");
         assert!(verify.contains("\"ntp04_verified\":true"), "{verify}");
+    }
+
+    #[test]
+    fn test_pq_prekey_signed_bundle_rotation_revocation_and_expiry() {
+        let cfg = auth_config("tok-pq-life");
+        let st = ProxyState::default();
+        let now = || (now_unix_ms() / 1000) as u64;
+
+        // Initial signed bundle.
+        let p1 = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(p1.starts_with("HTTP/1.1 200 OK"), "{p1}");
+        let (bundle1, pin) = pq_prekey_bundle_from_resp(&p1);
+        let id1 = bundle1.prekey_id;
+        assert_eq!(id1, 1);
+        bundle1.verify_at(now(), Some(pin)).unwrap();
+
+        // Rotation endpoints require bearer auth (fail closed when absent).
+        let unauth_rot = handle_http_request_with_state(
+            "POST /v2/ntp-pq-rotate HTTP/1.1\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(!unauth_rot.starts_with("HTTP/1.1 200 OK"), "{unauth_rot}");
+
+        // Rotate: fresh ML-KEM prekey and new ID, same pinned signing identity.
+        let rot = handle_http_request_with_state(
+            "POST /v2/ntp-pq-rotate HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(rot.starts_with("HTTP/1.1 200 OK"), "{rot}");
+        assert!(rot.contains("\"rotated\":true"));
+        let (bundle2, pin2) = pq_prekey_bundle_from_resp(&rot);
+        let id2 = bundle2.prekey_id;
+        assert_eq!(id2, id1 + 1);
+        assert_eq!(pin2, pin);
+        assert_ne!(bundle2.mlkem_ek, bundle1.mlkem_ek);
+        bundle2.verify_at(now(), Some(pin)).unwrap();
+
+        // Fetching prekey agrees with rotated bundle and DB id.
+        let p2 = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        let (bundle2_fetch, pin2_fetch) = pq_prekey_bundle_from_resp(&p2);
+        assert_eq!(bundle2_fetch, bundle2);
+        assert_eq!(pin2_fetch, pin);
+
+        // Stale prekey_id (even with a validly signed old bundle) is rejected and creates no session.
+        let (old_body, _old_state) = pq_handshake_body(&bundle1, now(), pin, [0x71u8; 32], [0x72u8; 32]);
+        let stale = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\nX-Neuralese-Session-Id: sess-stale\r\n\r\n{old_body}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(stale.starts_with("HTTP/1.1 409 Conflict"), "{stale}");
+        assert!(stale.contains("NTP-PQ-Stale-Prekey"), "{stale}");
+        assert!(!st.ntp04_sessions.lock().unwrap().contains_key("sess-stale"));
+
+        // Missing prekey_id is rejected.
+        let missing_id = handle_http_request_with_state(
+            "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\nX-Neuralese-Session-Id: sess-missing\r\n\r\n{\"c_pub_hex\":\"00\",\"c_nonce_hex\":\"00\",\"mlkem_ct_hex\":\"00\"}",
+            &cfg,
+            &st,
+        );
+        assert!(missing_id.starts_with("HTTP/1.1 400 Bad Request"), "{missing_id}");
+        assert!(missing_id.contains("NTP-PQ-Missing-Prekey-Id"), "{missing_id}");
+
+        // Active prekey ID succeeds.
+        let (body2, _state2) = pq_handshake_body(&bundle2, now(), pin, [0x73u8; 32], [0x74u8; 32]);
+        let hs2 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\nX-Neuralese-Session-Id: sess-pq2\r\n\r\n{body2}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(hs2.starts_with("HTTP/1.1 200 OK"), "{hs2}");
+
+        // Revoke with wrong ID rejected; revoke active ID rotates and rejects that ID.
+        let rev_wrong = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-revoke HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\n\r\n{{\"prekey_id\":{id1}}}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(rev_wrong.starts_with("HTTP/1.1 409 Conflict"), "{rev_wrong}");
+        let rev = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-revoke HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\n\r\n{{\"prekey_id\":{id2}}}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(rev.starts_with("HTTP/1.1 200 OK"), "{rev}");
+        assert!(rev.contains("\"revoked\":true"));
+        assert_eq!(extract_json_u64(&rev, "revoked_prekey_id"), id2);
+        let (bundle3, pin3) = pq_prekey_bundle_from_resp(&rev);
+        let id3 = bundle3.prekey_id;
+        assert_eq!(id3, id2 + 1);
+        assert_eq!(pin3, pin);
+        bundle3.verify_at(now(), Some(pin)).unwrap();
+        // Established session from bundle2 still exists (revocation only blocks new handshakes).
+        assert!(st.ntp04_sessions.lock().unwrap().contains_key("sess-pq2"));
+
+        let (revoked_body, _revoked_state) = pq_handshake_body(&bundle2, now(), pin, [0x75u8; 32], [0x76u8; 32]);
+        let stale2 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\nX-Neuralese-Session-Id: sess-revoked\r\n\r\n{revoked_body}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(stale2.starts_with("HTTP/1.1 409 Conflict"), "{stale2}");
+
+        // Expire the active prekey: next fetch auto-rotates to a fresh signed bundle.
+        st.pq_prekey.lock().unwrap().force_expired();
+        let p3 = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(p3.starts_with("HTTP/1.1 200 OK"), "{p3}");
+        let (bundle4, pin4) = pq_prekey_bundle_from_resp(&p3);
+        let id4 = bundle4.prekey_id;
+        assert_eq!(id4, id3 + 1);
+        assert_eq!(pin4, pin);
+        bundle4.verify_at(now(), Some(pin)).unwrap();
+        assert!(bundle4.expires_unix > now());
+
+        // Expired/rotated ID3 rejected; ID4 accepted.
+        let (expired_body, _expired_state) = pq_handshake_body(&bundle3, now(), pin, [0x77u8; 32], [0x78u8; 32]);
+        let stale3 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\nX-Neuralese-Session-Id: sess-expired\r\n\r\n{expired_body}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(stale3.starts_with("HTTP/1.1 409 Conflict"), "{stale3}");
+        let (body4, _state4) = pq_handshake_body(&bundle4, now(), pin, [0x79u8; 32], [0x7au8; 32]);
+        let hs4 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-life\r\nX-Neuralese-Session-Id: sess-pq4\r\n\r\n{body4}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(hs4.starts_with("HTTP/1.1 200 OK"), "{hs4}");
     }
 
 }
