@@ -69,6 +69,16 @@ AEAD nonce = `nonce_iv XOR (0x00000000 || le64(epoch_seq))`. Poly1305 tag is ver
 
 Counter-state files are MAC-authenticated with HMAC-SHA-256 under a key derived from the active epoch secret (`NTPv0.4-CounterState-MAC-v1`); missing or tampered `mac_hex` fails closed. This detects tampering/corruption but cannot prevent rollback to an older valid state file without an external monotonic anchor.
 
+### Optional full session persistence (`NEURALESE_SESSION_STATE_PATH`)
+
+When `NEURALESE_SESSION_STATE_PATH` is set on the proxy, confirmed `Ntp04Session` instances (X25519-only or PQ-hybrid-derived) are persisted per session key so they survive proxy restart without a new handshake:
+
+- **File per session:** `<base>.ntp04sess-<session_key>.bin`, written atomically with `0o600` permissions (`fsync` + rename).
+- **Format:** fixed **140 bytes**: magic `N04S`, version `1`, role (`0` client / `1` server), `auth_mode`, `session_id` (u16), `epoch` (u16), `basis_id` (u64), `send_seq` (u64), `recv_highest` (u64), `recv_bitmap` (u64), `recv_init` (u8), `SHA-256(session_key)` (32 B), `epoch_secret` (32 B), and an HMAC-SHA-256 tag keyed by `HKDF(epoch_secret, "NTPv0.4-SessionState-MAC-v1")` (32 B). Directional keys are re-derived from the role and `epoch_secret` on load.
+- **Restore semantics:** on startup, valid files are loaded as confirmed sessions with their counters/replay window intact, so replaying an old frame after restart is still rejected and new frames continue in both directions. `session_key` is bound through the label hash (renaming/moving a file fails closed). Only confirmed sessions are written; a handshake awaiting `c_confirm` is not restored as active.
+- **Fail closed:** truncated, trailing-byte, wrong-label, wrong-magic/version, or tampered files reject the state load at startup. Existing `restore_ntp04_session` also writes the full state file when this path is configured.
+- **At-rest warning:** the file contains `epoch_secret` (and therefore all current epoch keys) in plaintext. It relies on `0o600` OS permissions/disk protection; the HMAC detects corruption and accidental cross-label use, but is not protection against an attacker who can read and rewrite the file (the key is stored in the same file). Rollback to an older valid state file remains possible without an external monotonic anchor. Pending-session replay states (`NEURALESE_COUNTER_STATE_PATH`) and session-state files are separate; configure both if either property is needed.
+
 ## 6. Honest remaining limits
 
 1. **Unauthenticated if `NEURALESE_PSK_HEX` is unset (`auth_mode = 0x00`).** Ephemeral X25519 alone gives passive forward secrecy, NOT protection against an active MITM.

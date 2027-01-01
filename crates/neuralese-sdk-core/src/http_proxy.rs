@@ -88,6 +88,7 @@ pub struct ProxyConfig {
     pub embed_fail_closed: bool,
     pub pq_required: bool,
     pub pq_prekey_state_path: Option<PathBuf>,
+    pub session_state_path: Option<PathBuf>,
 }
 
 impl Default for ProxyConfig {
@@ -105,6 +106,7 @@ impl Default for ProxyConfig {
             embed_fail_closed: false,
             pq_required: false,
             pq_prekey_state_path: None,
+            session_state_path: None,
         }
     }
 }
@@ -212,6 +214,11 @@ impl ProxyConfig {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
+        let session_state_path = std::env::var("NEURALESE_SESSION_STATE_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
         Ok(Self {
             allowed_origins,
             proxy_token,
@@ -225,6 +232,7 @@ impl ProxyConfig {
             embed_fail_closed,
             pq_required,
             pq_prekey_state_path,
+            session_state_path,
         })
     }
 
@@ -267,6 +275,11 @@ impl ProxyConfig {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
+            let session_state_path = std::env::var("NEURALESE_SESSION_STATE_PATH")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
             Self {
                 allowed_origins,
                 proxy_token,
@@ -280,6 +293,7 @@ impl ProxyConfig {
                 embed_fail_closed,
                 pq_required,
                 pq_prekey_state_path,
+                session_state_path,
             }
         })
     }
@@ -420,6 +434,7 @@ pub struct ProxyState {
     audit_log_path: Option<PathBuf>,
     pq_prekey: Mutex<PqHybridPrekeyManager>,
     pq_prekey_state_path: Option<PathBuf>,
+    session_state_path: Option<PathBuf>,
 }
 
 impl Default for ProxyState {
@@ -809,6 +824,7 @@ impl ProxyState {
                 .expect("OS RNG unavailable for NTP PQ prekey generation"),
             ),
             pq_prekey_state_path: None,
+            session_state_path: None,
         }
     }
 
@@ -846,16 +862,21 @@ impl ProxyState {
         let now_secs = (now_unix_ms() / 1000) as u64;
         let pq_prekey = load_or_new_pq_prekey_manager(redact_cfg.pq_prekey_state_path.as_deref(), now_secs)
             .map_err(|e| format!("PQ prekey initialization failed: {e}"))?;
+        let persisted_sessions = match redact_cfg.session_state_path.as_deref() {
+            Some(base) => load_persisted_ntp04_sessions(base, redact_cfg.max_ntp04_sessions)?,
+            None => HashMap::new(),
+        };
         Ok(Self {
             halted: AtomicBool::new(false),
             halt_info: Mutex::new(None),
-            ntp04_sessions: Mutex::new(HashMap::new()),
+            ntp04_sessions: Mutex::new(persisted_sessions),
             replay: Mutex::new(replay),
             audit: Mutex::new(audit),
             counter_state_path,
             audit_log_path: validated_audit_path,
             pq_prekey: Mutex::new(pq_prekey),
             pq_prekey_state_path: redact_cfg.pq_prekey_state_path.clone(),
+            session_state_path: redact_cfg.session_state_path.clone(),
         })
     }
 
@@ -920,6 +941,10 @@ impl ProxyState {
             } else {
                 sess.save_counter_state(&sp)?;
             }
+        }
+        if let Some(base) = self.session_state_path.as_deref() {
+            let sp = ntp04_full_session_state_path(base, &key)?;
+            sess.save_session_state(&sp, &key)?;
         }
         sessions.insert(
             key,
@@ -1066,6 +1091,90 @@ fn ntp04_session_state_path(base: &Path, session_key: &str) -> Result<PathBuf, S
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| "invalid NEURALESE_COUNTER_STATE_PATH".to_string())?;
     Ok(parent.join(format!("{file_name}.ntp04-{key}.json")))
+}
+
+fn ntp04_full_session_state_path(base: &Path, session_key: &str) -> Result<PathBuf, String> {
+    let key = validate_session_key(session_key)?;
+    let parent = match base.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = base
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| "invalid NEURALESE_SESSION_STATE_PATH".to_string())?;
+    Ok(parent.join(format!("{file_name}.ntp04sess-{key}.bin")))
+}
+
+fn save_ntp04_counter_state(
+    state: &ProxyState,
+    session_key: &str,
+    sess: &Ntp04Session,
+) -> Result<(), String> {
+    if let Some(base) = state.counter_state_path.as_deref() {
+        let sp = ntp04_session_state_path(base, session_key)?;
+        sess.save_counter_state(&sp)?;
+    }
+    Ok(())
+}
+
+fn save_ntp04_session_state(
+    state: &ProxyState,
+    session_key: &str,
+    sess: &Ntp04Session,
+) -> Result<(), String> {
+    save_ntp04_counter_state(state, session_key, sess)?;
+    if let Some(base) = state.session_state_path.as_deref() {
+        let sp = ntp04_full_session_state_path(base, session_key)?;
+        sess.save_session_state(&sp, session_key)?;
+    }
+    Ok(())
+}
+
+fn load_persisted_ntp04_sessions(
+    base: &Path,
+    max_sessions: usize,
+) -> Result<HashMap<String, ManagedNtp04Session>, String> {
+    let parent = match base.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = base
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| "invalid NEURALESE_SESSION_STATE_PATH".to_string())?;
+    let prefix = format!("{file_name}.ntp04sess-");
+    let entries = match fs::read_dir(parent) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(e) => return Err(format!("read session state directory failed: {e}")),
+    };
+    let mut out = HashMap::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read session state entry failed: {e}"))?;
+        let fname = entry.file_name().to_string_lossy().into_owned();
+        let Some(key) = fname.strip_prefix(&prefix).and_then(|s| s.strip_suffix(".bin")) else {
+            continue;
+        };
+        let key = validate_session_key(key)?;
+        if out.contains_key(&key) {
+            return Err(format!("duplicate persisted session key {key}"));
+        }
+        if out.len() >= max_sessions {
+            return Err("too many persisted NTP v0.4 sessions".to_string());
+        }
+        let sess = Ntp04Session::load_session_state(&entry.path(), &key)
+            .map_err(|e| format!("persisted session {key} invalid: {e}"))?;
+        out.insert(
+            key,
+            ManagedNtp04Session {
+                session: sess,
+                confirmed: true,
+                expected_c_confirm: [0u8; 32],
+            },
+        );
+    }
+    Ok(out)
 }
 
 fn validate_session_key(raw: &str) -> Result<String, String> {
@@ -2991,19 +3100,14 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                             "",
                         );
                     }
-                    if let Some(base) = state.counter_state_path.as_deref() {
-                        match ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                            Ok(()) => {}
-                            Err(e) => {
-                                return http_json_response_ext(
-                                    "500 Internal Server Error",
-                                    "State-Persist-Failed",
-                                    &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
-                                    allowed_origin,
-                                    "",
-                                );
-                            }
-                        }
+                    if let Err(e) = save_ntp04_counter_state(state, &session_key, &sess) {
+                        return http_json_response_ext(
+                            "500 Internal Server Error",
+                            "State-Persist-Failed",
+                            &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                            allowed_origin,
+                            "",
+                        );
                     }
                     sessions.insert(
                         session_key.clone(),
@@ -3149,14 +3253,25 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 Some(entry) if entry.confirmed => Err(("409 Conflict", "session already confirmed".to_string())),
                 Some(entry) => match Ntp04Session::verify_peer_confirm(&entry.expected_c_confirm, &c_confirm) {
                     Ok(()) => {
-                        entry.confirmed = true;
-                        zeroize_bytes(&mut entry.expected_c_confirm);
-                        let auth_label = if entry.session.auth_mode == 1 {
-                            "PSK-bound"
+                        let persist = if let Some(base) = state.session_state_path.as_deref() {
+                            ntp04_full_session_state_path(base, &session_key)
+                                .and_then(|sp| entry.session.save_session_state(&sp, &session_key))
                         } else {
-                            "unauthenticated-ephemeral"
+                            Ok(())
                         };
-                        Ok((entry.session.session_id, auth_label))
+                        match persist {
+                            Ok(()) => {
+                                entry.confirmed = true;
+                                zeroize_bytes(&mut entry.expected_c_confirm);
+                                let auth_label = if entry.session.auth_mode == 1 {
+                                    "PSK-bound"
+                                } else {
+                                    "unauthenticated-ephemeral"
+                                };
+                                Ok((entry.session.session_id, auth_label))
+                            }
+                            Err(e) => Err(("500 Internal Server Error", format!("session state persist failed: {e}"))),
+                        }
                     }
                     Err(e) => Err(("403 Forbidden", e)),
                 },
@@ -3404,10 +3519,8 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             if sessions.len() >= config.max_ntp04_sessions {
                 return http_json_response_ext("503 Service Unavailable", "NTP-PQ-Session-Limit", "{\"handshake_ok\":false,\"error\":\"max active sessions reached\"}", allowed_origin, "");
             }
-            if let Some(base) = state.counter_state_path.as_deref() {
-                if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                    return http_json_response_ext("500 Internal Server Error", "State-Persist-Failed", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
-                }
+            if let Err(e) = save_ntp04_counter_state(state, &session_key, &sess) {
+                return http_json_response_ext("500 Internal Server Error", "State-Persist-Failed", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
             }
             sessions.insert(session_key.clone(), ManagedNtp04Session { session: sess, confirmed: false, expected_c_confirm: tr.c_confirm });
         } else {
@@ -3577,16 +3690,14 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     let sess = &mut entry.session;
                     match sess.pack_frame(&nums) {
                         Ok(f) => {
-                            if let Some(base) = state.counter_state_path.as_deref() {
-                                if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                                    return http_json_response_ext(
-                                        "500 Internal Server Error",
-                                        "State-Persist-Failed",
-                                        &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
-                                        allowed_origin,
-                                        "",
-                                    );
-                                }
+                            if let Err(e) = save_ntp04_session_state(state, &session_key, sess) {
+                                return http_json_response_ext(
+                                    "500 Internal Server Error",
+                                    "State-Persist-Failed",
+                                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                                    allowed_origin,
+                                    "",
+                                );
                             }
                             Ok((sess.session_id, sess.epoch, sess.send_seq, f))
                         }
@@ -3685,16 +3796,14 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                             let sess = &mut entry.session;
                             match sess.verify_and_unpack(&bytes) {
                                 Ok(unp) => {
-                                    if let Some(base) = state.counter_state_path.as_deref() {
-                                        if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                                            return http_json_response_ext(
-                                                "500 Internal Server Error",
-                                                "State-Persist-Failed",
-                                                &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
-                                                allowed_origin,
-                                                "",
-                                            );
-                                        }
+                                    if let Err(e) = save_ntp04_session_state(state, &session_key, sess) {
+                                        return http_json_response_ext(
+                                            "500 Internal Server Error",
+                                            "State-Persist-Failed",
+                                            &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                                            allowed_origin,
+                                            "",
+                                        );
                                     }
                                     Ok(unp)
                                 }
@@ -3831,17 +3940,15 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                                     "",
                                 );
                             }
-                            if let Some(base) = state.counter_state_path.as_deref() {
-                                if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                                    return http_json_response_ext(
-                                        "500 Internal Server Error",
-                                        "State-Persist-Failed",
-                                        &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
-                                        allowed_origin,
-                                        "",
-                                    );
-                                }
-                            }
+                                    if let Err(e) = save_ntp04_session_state(state, &session_key, sess) {
+                                        return http_json_response_ext(
+                                            "500 Internal Server Error",
+                                            "State-Persist-Failed",
+                                            &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                                            allowed_origin,
+                                            "",
+                                        );
+                                    }
                             Ok((sess.session_id, sess.epoch, sess.send_seq, f))
                         }
                         Err(e) => Err((
@@ -3942,16 +4049,14 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                             let sess = &mut entry.session;
                             match sess.verify_v05(&bytes) {
                                 Ok(unp) => {
-                                    if let Some(base) = state.counter_state_path.as_deref() {
-                                        if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                                            return http_json_response_ext(
-                                                "500 Internal Server Error",
-                                                "State-Persist-Failed",
-                                                &format!("{{\"ntp05_verified\":false,\"proof_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
-                                                allowed_origin,
-                                                "",
-                                            );
-                                        }
+                                    if let Err(e) = save_ntp04_session_state(state, &session_key, sess) {
+                                        return http_json_response_ext(
+                                            "500 Internal Server Error",
+                                            "State-Persist-Failed",
+                                            &format!("{{\"ntp05_verified\":false,\"proof_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                                            allowed_origin,
+                                            "",
+                                        );
                                     }
                                     Ok(unp)
                                 }
@@ -4052,16 +4157,14 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     let sess = &mut entry.session;
                     match sess.rotate() {
                         Ok(ep) => {
-                            if let Some(base) = state.counter_state_path.as_deref() {
-                                if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
-                                    return http_json_response_ext(
-                                        "500 Internal Server Error",
-                                        "State-Persist-Failed",
-                                        &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)),
-                                        allowed_origin,
-                                        "",
-                                    );
-                                }
+                            if let Err(e) = save_ntp04_session_state(state, &session_key, sess) {
+                                return http_json_response_ext(
+                                    "500 Internal Server Error",
+                                    "State-Persist-Failed",
+                                    &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                                    allowed_origin,
+                                    "",
+                                );
                             }
                             Ok((sess.session_id, ep))
                         }
@@ -7865,7 +7968,7 @@ mod tests {
         assert!(ProxyState::load_or_new_with_redact(None, None, &cfg).is_err());
 
         // Expired persisted state auto-rotates on load and rewrites the rotated state.
-        let old_mgr = crate::pq_hybrid::PqHybridPrekeyManager::new_with_signer_seed(&[0x44u8; 32], 1, 1).unwrap();
+        let old_mgr = crate::pq_hybrid::PqHybridPrekeyManager::new_with_signer_seed(&[0x44u8; 32], 60, 1).unwrap();
         let old_bundle = old_mgr.active_bundle().clone();
         let old_pin = old_mgr.signing_key_fingerprint();
         fs::write(&path, old_mgr.to_persisted_bytes().unwrap()).unwrap();
@@ -7889,6 +7992,135 @@ mod tests {
         let (bundle5, _) = pq_prekey_bundle_from_resp(&p5);
         assert_eq!(bundle5, bundle4);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn test_full_session_state_persists_across_restart_preserves_replay_and_fails_closed() {
+        let dir = std::env::temp_dir().join(format!(
+            "ntp_session_state_test_{}_{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let base = dir.join("sessions.state");
+        let cfg = ProxyConfig {
+            session_state_path: Some(base.clone()),
+            ..auth_config("tok-sess-persist")
+        };
+        let psk = b"unit-test-psk-20261225";
+        let st1 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        let (c_priv, c_pub, c_nonce) = test_client_keypair(0x91);
+        let hs = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-sess-persist\r\nX-Neuralese-Session-Id: sess-persist\r\n\r\n{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\"}}",
+                hex_encode(&c_pub),
+                hex_encode(&c_nonce)
+            ),
+            &cfg,
+            &st1,
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+        let s_pub: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_pub_hex")).unwrap().try_into().unwrap();
+        let s_nonce: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_nonce_hex")).unwrap().try_into().unwrap();
+        let (mut cli, tr) = Ntp04Session::from_handshake(
+            Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        )
+        .unwrap();
+        let conf = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-sess-persist\r\nX-Neuralese-Session-Id: sess-persist\r\n\r\n{{\"c_confirm_hex\":\"{}\"}}",
+                hex_encode(&tr.c_confirm)
+            ),
+            &cfg,
+            &st1,
+        );
+        assert!(conf.starts_with("HTTP/1.1 200 OK"), "{conf}");
+        let sess_file = ntp04_full_session_state_path(&base, "sess-persist").unwrap();
+        assert!(sess_file.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&sess_file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        // Unconfirmed pending session must not be restored as confirmed after restart.
+        let (_, p_pub, p_nonce) = test_client_keypair(0x92);
+        let pending = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-sess-persist\r\nX-Neuralese-Session-Id: sess-pending\r\n\r\n{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\"}}",
+                hex_encode(&p_pub),
+                hex_encode(&p_nonce)
+            ),
+            &cfg,
+            &st1,
+        );
+        assert!(pending.starts_with("HTTP/1.1 200 OK"), "{pending}");
+        assert!(!ntp04_full_session_state_path(&base, "sess-pending").unwrap().exists());
+
+        // Exchange one frame so the server replay window advances; state was persisted.
+        let thought: Vec<f64> = (0..64).map(|i| (i as f64 * 0.05).cos()).collect();
+        let f1 = cli.pack_frame(&thought).unwrap();
+        let v1 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-sess-persist\r\nX-Neuralese-Session-Id: sess-persist\r\n\r\n{{\"frame_hex\":\"{}\"}}",
+                hex_encode(&f1)
+            ),
+            &cfg,
+            &st1,
+        );
+        assert!(v1.starts_with("HTTP/1.1 200 OK"), "{v1}");
+        drop(st1);
+
+        // Restart: session is restored confirmed, replay of f1 is rejected, f2 succeeds.
+        let st2 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        assert!(st2.ntp04_sessions.lock().unwrap().contains_key("sess-persist"));
+        assert!(!st2.ntp04_sessions.lock().unwrap().contains_key("sess-pending"));
+        let replay = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-sess-persist\r\nX-Neuralese-Session-Id: sess-persist\r\n\r\n{{\"frame_hex\":\"{}\"}}",
+                hex_encode(&f1)
+            ),
+            &cfg,
+            &st2,
+        );
+        assert!(replay.starts_with("HTTP/1.1 400 Bad Request"), "{replay}");
+        let f2 = cli.pack_frame(&thought).unwrap();
+        let v2 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-sess-persist\r\nX-Neuralese-Session-Id: sess-persist\r\n\r\n{{\"frame_hex\":\"{}\"}}",
+                hex_encode(&f2)
+            ),
+            &cfg,
+            &st2,
+        );
+        assert!(v2.starts_with("HTTP/1.1 200 OK"), "{v2}");
+        // Server->client direction also works with restored directional keys.
+        let s2c = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-pack HTTP/1.1\r\nAuthorization: Bearer tok-sess-persist\r\nX-Neuralese-Session-Id: sess-persist\r\n\r\n{{\"thought\":[{}]}}",
+                thought.iter().map(|v| format!("{v:.12}")).collect::<Vec<_>>().join(",")
+            ),
+            &cfg,
+            &st2,
+        );
+        assert!(s2c.starts_with("HTTP/1.1 200 OK"), "{s2c}");
+        let s2c_frame = hex_decode(&extract_json_str(&s2c, "frame_hex")).unwrap();
+        cli.verify_and_unpack(&s2c_frame).unwrap();
+
+        // Corrupt session state fails closed on startup.
+        let good = fs::read(&sess_file).unwrap();
+        let mut bad = good.clone();
+        bad[20] ^= 1;
+        fs::write(&sess_file, &bad).unwrap();
+        let err = ProxyState::load_or_new_with_redact(None, None, &cfg)
+            .err()
+            .expect("corrupt session state must fail closed");
+        assert!(err.contains("MOD") || err.contains("MAC") || err.contains("invalid") || err.contains("state"), "{err}");
+        fs::write(&sess_file, &good[..good.len() - 1]).unwrap();
+        assert!(ProxyState::load_or_new_with_redact(None, None, &cfg).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
