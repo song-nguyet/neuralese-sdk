@@ -127,4 +127,17 @@ namespace Neuralese.SDK
 theorem sdk_v02_frame_header : headerOk 0x03 vecV02 = true := vecV02_valid
 theorem sdk_v03_frame_header : headerOk 0x04 vecV03 = true := vecV03_valid
 theorem sdk_v04_frame_header : headerOk 0x05 vecV04 = true := vecV04_valid
+theorem specV01Tamper_length : specV01Tamper.length = 52 := by decide +kernel
+
+theorem byteAt_outside (bs : List Nat) (i : Nat) (h : bs.length ≤ i) :
+    byteAt bs i = 0 := by
+  simp [byteAt, h]
+
+theorem mask64_lt (x : Nat) : mask64 x < 2^64 := by
+  unfold mask64
+  exact Nat.mod_lt x (by decide +kernel : 0 < 2^64)
+
+theorem mask64_idempotent (x : Nat) : mask64 (mask64 x) = mask64 x := by
+  simp [mask64]
+
 end Neuralese.SDK
