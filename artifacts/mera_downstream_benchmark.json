@@ -1,0 +1,218 @@
+{
+  "benchmark": "mera_downstream_benchmark_v1",
+  "comparison_note": "McNemar compares mera4_ntp softmax (its best classifier) against each representation's primary classifier: softmax for vector features, char_ngram_nb for text_ascii64/text_ascii32.",
+  "dataset": {
+    "citation": "E. Alpaydin and C. Kaynak, Optical Recognition of Handwritten Digits, Bogazici University, 1998. UCI Machine Learning Repository.",
+    "classes": 10,
+    "dim": 64,
+    "name": "UCI Optical Recognition of Handwritten Digits",
+    "official_split": "writer-independent optdigits.tra / optdigits.tes",
+    "test_samples": 1797,
+    "train_samples": 3823,
+    "url": "https://archive.ics.uci.edu/static/public/80/optical+recognition+of+handwritten+digits.zip",
+    "zip_sha256": "0d7b054fea010270e9b3f06411c654c5e59547732ad626381980baffe0a23fb0"
+  },
+  "energy": {
+    "mera4_ntp_energy_vs_original_ratio_mean": 0.063758,
+    "mera4_ntp_energy_vs_sanitized_ratio_mean": 0.123811,
+    "mera4_raw_energy_vs_original_ratio_mean": 0.131438,
+    "sspj_energy_retained_ratio_mean": 0.50198
+  },
+  "mcnemar_vs_mera4_ntp_softmax": {
+    "full32": {
+      "a_right_b_wrong": 58,
+      "a_wrong_b_right": 872,
+      "p_value": 2.42911e-187
+    },
+    "full64": {
+      "a_right_b_wrong": 12,
+      "a_wrong_b_right": 1061,
+      "p_value": 9.13746e-296
+    },
+    "full64_sanitized": {
+      "a_right_b_wrong": 58,
+      "a_wrong_b_right": 872,
+      "p_value": 2.42911e-187
+    },
+    "lda4_raw": {
+      "a_right_b_wrong": 47,
+      "a_wrong_b_right": 975,
+      "p_value": 1.71717e-226
+    },
+    "lda4_sanitized": {
+      "a_right_b_wrong": 95,
+      "a_wrong_b_right": 722,
+      "p_value": 3.95284e-120
+    },
+    "mera4_raw": {
+      "a_right_b_wrong": 96,
+      "a_wrong_b_right": 556,
+      "p_value": 1.2167e-79
+    },
+    "pca4_raw": {
+      "a_right_b_wrong": 135,
+      "a_wrong_b_right": 842,
+      "p_value": 1.80839e-125
+    },
+    "text_ascii32": {
+      "a_right_b_wrong": 251,
+      "a_wrong_b_right": 454,
+      "p_value": 1.85228e-14
+    },
+    "text_ascii64": {
+      "a_right_b_wrong": 374,
+      "a_wrong_b_right": 443,
+      "p_value": 0.0173055
+    }
+  },
+  "pipeline": {
+    "classifiers": {
+      "char_ngram_nb": "multinomial Naive Bayes over char unigrams+bigrams, alpha=1.0",
+      "knn5": "5-nearest-neighbour Euclidean, features standardized on train",
+      "softmax": "multinomial logistic regression, Adam 800 steps, lr=0.05, L2=1e-4, features standardized on train"
+    },
+    "mera": {
+      "bulk_dim": 4,
+      "levels": 4,
+      "theta": 0.42
+    },
+    "sspj": {
+      "r_cut": 32,
+      "seed": 20261216,
+      "sigma_perp": 0.02
+    },
+    "text_baseline": "ASCII serialization of 64 (or first 32) integer pixel values, not an LLM caption.",
+    "train_fit_only": "SSPJ noise seed fixed; PCA/LDA/standardization/classifiers fit on training split only."
+  },
+  "results": {
+    "full32": {
+      "knn5": {
+        "accuracy": 0.838063,
+        "ci95_halfwidth": 0.017033,
+        "correct": 1506,
+        "total": 1797
+      },
+      "softmax": {
+        "accuracy": 0.818587,
+        "ci95_halfwidth": 0.017818,
+        "correct": 1471,
+        "total": 1797
+      }
+    },
+    "full64": {
+      "knn5": {
+        "accuracy": 0.964942,
+        "ci95_halfwidth": 0.008504,
+        "correct": 1734,
+        "total": 1797
+      },
+      "softmax": {
+        "accuracy": 0.94936,
+        "ci95_halfwidth": 0.010138,
+        "correct": 1706,
+        "total": 1797
+      }
+    },
+    "full64_sanitized": {
+      "knn5": {
+        "accuracy": 0.838063,
+        "ci95_halfwidth": 0.017033,
+        "correct": 1506,
+        "total": 1797
+      },
+      "softmax": {
+        "accuracy": 0.818587,
+        "ci95_halfwidth": 0.017818,
+        "correct": 1471,
+        "total": 1797
+      }
+    },
+    "lda4_raw": {
+      "knn5": {
+        "accuracy": 0.8798,
+        "ci95_halfwidth": 0.015036,
+        "correct": 1581,
+        "total": 1797
+      },
+      "softmax": {
+        "accuracy": 0.882026,
+        "ci95_halfwidth": 0.014915,
+        "correct": 1585,
+        "total": 1797
+      }
+    },
+    "lda4_sanitized": {
+      "knn5": {
+        "accuracy": 0.721202,
+        "ci95_halfwidth": 0.020733,
+        "correct": 1296,
+        "total": 1797
+      },
+      "softmax": {
+        "accuracy": 0.714524,
+        "ci95_halfwidth": 0.020882,
+        "correct": 1284,
+        "total": 1797
+      }
+    },
+    "mera4_ntp": {
+      "knn5": {
+        "accuracy": 0.310518,
+        "ci95_halfwidth": 0.021394,
+        "correct": 558,
+        "total": 1797
+      },
+      "softmax": {
+        "accuracy": 0.365609,
+        "ci95_halfwidth": 0.022267,
+        "correct": 657,
+        "total": 1797
+      }
+    },
+    "mera4_raw": {
+      "knn5": {
+        "accuracy": 0.676127,
+        "ci95_halfwidth": 0.021636,
+        "correct": 1215,
+        "total": 1797
+      },
+      "softmax": {
+        "accuracy": 0.621592,
+        "ci95_halfwidth": 0.022424,
+        "correct": 1117,
+        "total": 1797
+      }
+    },
+    "pca4_raw": {
+      "knn5": {
+        "accuracy": 0.810796,
+        "ci95_halfwidth": 0.018109,
+        "correct": 1457,
+        "total": 1797
+      },
+      "softmax": {
+        "accuracy": 0.759043,
+        "ci95_halfwidth": 0.019774,
+        "correct": 1364,
+        "total": 1797
+      }
+    },
+    "text_ascii32": {
+      "char_ngram_nb": {
+        "accuracy": 0.478575,
+        "ci95_halfwidth": 0.023097,
+        "correct": 860,
+        "total": 1797
+      }
+    },
+    "text_ascii64": {
+      "char_ngram_nb": {
+        "accuracy": 0.404007,
+        "ci95_halfwidth": 0.022688,
+        "correct": 726,
+        "total": 1797
+      }
+    }
+  },
+  "runtime_ms": 17131.77
+}
