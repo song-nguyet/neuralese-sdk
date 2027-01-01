@@ -53,6 +53,7 @@ use crate::ntp_v05::{
     verify_v05_frame_proof, MAX_NTP05_PROOF_BYTES, NTP05_COORDS, NTP05_FRAME_HEADER_LEN,
     NTP05_TRAILER_LEN,
 };
+use crate::pq_hybrid::{server_accept_hybrid_offer, PqHybridClientOffer, PqHybridServerPrekey};
 use crate::x25519::zeroize_bytes;
 
 const DEFAULT_NTP2_KEY: u64 = 0x2026_1216_CAFE_BEEF;
@@ -385,6 +386,7 @@ pub struct ProxyState {
     audit: Mutex<FirewallAuditState>,
     counter_state_path: Option<PathBuf>,
     audit_log_path: Option<PathBuf>,
+    pq_prekey: PqHybridServerPrekey,
 }
 
 impl Default for ProxyState {
@@ -732,6 +734,8 @@ impl ProxyState {
             audit: Mutex::new(FirewallAuditState::default()),
             counter_state_path,
             audit_log_path: None,
+            pq_prekey: PqHybridServerPrekey::generate()
+                .expect("OS RNG unavailable for NTP PQ prekey generation"),
         }
     }
 
@@ -774,6 +778,7 @@ impl ProxyState {
             audit: Mutex::new(audit),
             counter_state_path,
             audit_log_path: validated_audit_path,
+            pq_prekey: PqHybridServerPrekey::generate().map_err(|e| format!("PQ prekey generation failed: {e}"))?,
         })
     }
 
@@ -1393,6 +1398,8 @@ fn is_operational_route(method: &str, route_path: &str) -> bool {
                 | "/v2/ntp04-pack"
                 | "/v2/ntp04-verify-unpack"
                 | "/v2/ntp04-rotate"
+                | "/v2/ntp-pq-prekey"
+                | "/v2/ntp-pq-handshake"
                 | "/v2/ntp05-pack"
                 | "/v2/ntp05-verify-unpack"
                 | "/v2/ntp2-pack"
@@ -3087,6 +3094,92 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 );
             }
         }
+    }
+
+    if method == "POST" && path == "/v2/ntp-pq-prekey" {
+        let json = format!(
+            "{{\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"mlkem_ek_hex\":\"{}\",\"basis_descriptor_hex\":\"{}\",\"psk_required\":true}}",
+            hex_encode(state.pq_prekey.mlkem_public_bytes()),
+            hex_encode(DEFAULT_BASIS_DESCRIPTOR)
+        );
+        return http_json_response_ext("200 OK", "NTP-PQ-Prekey", &json, allowed_origin, "");
+    }
+
+    if method == "POST" && path == "/v2/ntp-pq-handshake" {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTP-PQ-Bad-JSON",
+                    &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let session_key = match extract_session_key(&headers, &obj) {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                return http_json_response_ext("400 Bad Request", "NTP-PQ-Missing-Session", "{\"handshake_ok\":false,\"error\":\"missing session_id\"}", allowed_origin, "");
+            }
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-Session-Id", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let (Ok(Some(cp_hex)), Ok(Some(cn_hex)), Ok(Some(ct_hex))) = (
+            json_opt_str(&obj, "c_pub_hex"),
+            json_opt_str(&obj, "c_nonce_hex"),
+            json_opt_str(&obj, "mlkem_ct_hex"),
+        ) else {
+            return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-Hello", "{\"handshake_ok\":false,\"error\":\"missing c_pub_hex, c_nonce_hex or mlkem_ct_hex\"}", allowed_origin, "");
+        };
+        let (Ok(cp_v), Ok(cn_v), Ok(ct_v)) = (hex_decode(cp_hex), hex_decode(cn_hex), hex_decode(ct_hex)) else {
+            return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-Hex", "{\"handshake_ok\":false,\"error\":\"invalid hex\"}", allowed_origin, "");
+        };
+        if cp_v.len() != 32 || cn_v.len() != 32 || ct_v.len() != crate::pq_hybrid::PQ_MLKEM768_CT_BYTES {
+            return http_json_response_ext("400 Bad Request", "NTP-PQ-Bad-Len", "{\"handshake_ok\":false,\"error\":\"c_pub/c_nonce must be 32 bytes and mlkem_ct 1088 bytes\"}", allowed_origin, "");
+        }
+        let mut c_pub = [0u8; 32];
+        c_pub.copy_from_slice(&cp_v);
+        let mut c_nonce = [0u8; 32];
+        c_nonce.copy_from_slice(&cn_v);
+        let offer = PqHybridClientOffer { c_pub, c_nonce, mlkem_ct: ct_v };
+        let (psk, _allow_unauth) = match resolve_ntp04_psk(config) {
+            Ok(pair) => pair,
+            Err((status, tag, msg)) => {
+                return http_json_response_ext(status, tag, &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&msg)), allowed_origin, "");
+            }
+        };
+        let (sess, reply, tr) = match server_accept_hybrid_offer(&state.pq_prekey, &offer, DEFAULT_BASIS_DESCRIPTOR, &psk) {
+            Ok(v) => v,
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTP-PQ-Handshake-Rejected", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let auth_label = if tr.auth_mode == 1 { "PSK-bound" } else { "unauth-ephemeral" };
+        if let Ok(mut sessions) = state.ntp04_sessions.lock() {
+            if sessions.contains_key(&session_key) {
+                return http_json_response_ext("409 Conflict", "NTP-PQ-Session-Exists", "{\"handshake_ok\":false,\"error\":\"session_id already active\"}", allowed_origin, "");
+            }
+            if sessions.len() >= config.max_ntp04_sessions {
+                return http_json_response_ext("503 Service Unavailable", "NTP-PQ-Session-Limit", "{\"handshake_ok\":false,\"error\":\"max active sessions reached\"}", allowed_origin, "");
+            }
+            if let Some(base) = state.counter_state_path.as_deref() {
+                if let Err(e) = ntp04_session_state_path(base, &session_key).and_then(|sp| sess.save_counter_state(&sp)) {
+                    return http_json_response_ext("500 Internal Server Error", "State-Persist-Failed", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                }
+            }
+            sessions.insert(session_key.clone(), ManagedNtp04Session { session: sess, confirmed: false, expected_c_confirm: tr.c_confirm });
+        } else {
+            return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Handshake-Rejected", "{\"handshake_ok\":false,\"error\":\"session lock poisoned\"}", allowed_origin, "");
+        }
+        state.record_audit(config, "/v2/ntp-pq-handshake", "PQ_HYBRID_AWAITING_C_CONFIRM", 0, 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={} kex=X25519+ML-KEM-768", tr.session_id), "pack");
+        let json = format!(
+            "{{\"handshake_ok\":true,\"confirmed\":false,\"c_confirm_required\":true,\"confirm_endpoint\":\"/v2/ntp04-confirm\",\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"session_key\":\"{}\",\"session_id\":{},\"auth_mode\":\"{auth_label}\",\"basis_id\":\"0x{:016x}\",\"s_pub_hex\":\"{}\",\"s_nonce_hex\":\"{}\",\"s_confirm_hex\":\"{}\",\"transcript_hash_hex\":\"{}\"}}",
+            json_escape(&session_key), tr.session_id, tr.basis_id, hex_encode(&reply.s_pub), hex_encode(&reply.s_nonce), hex_encode(&reply.s_confirm), hex_encode(&tr.transcript_hash)
+        );
+        return http_json_response_ext("200 OK", "NTP-PQ-Pending-Confirm", &json, allowed_origin, "");
     }
 
     if method == "POST" && path == "/v2/ntp04-pack" {
@@ -6973,6 +7066,74 @@ mod tests {
         shutdown.store(true, Ordering::Release);
         let _ = TcpStream::connect(addr);
         srv_handle.join().unwrap();
+    }
+
+
+    #[test]
+    fn test_pq_hybrid_http_handshake_establishes_working_session() {
+        let cfg = auth_config("tok-pq");
+        let st = ProxyState::default();
+        let prekey_resp = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(prekey_resp.starts_with("HTTP/1.1 200 OK"), "{prekey_resp}");
+        assert!(prekey_resp.contains("X25519+ML-KEM-768"));
+        let ek = hex_decode(&extract_json_str(&prekey_resp, "mlkem_ek_hex")).unwrap();
+        let c_priv = [0x61u8; 32];
+        let c_nonce = [0x62u8; 32];
+        let (offer, client_state) = crate::pq_hybrid::client_hybrid_offer(&ek, &c_priv, &c_nonce).unwrap();
+        let body = format!(
+            "{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\",\"mlkem_ct_hex\":\"{}\"}}",
+            hex_encode(&offer.c_pub),
+            hex_encode(&offer.c_nonce),
+            hex_encode(&offer.mlkem_ct)
+        );
+        let hs = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq\r\nX-Neuralese-Session-Id: sess-pq\r\n\r\n{body}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+        assert!(hs.contains("\"kex\":\"X25519+ML-KEM-768\""));
+        assert!(hs.contains("\"c_confirm_required\":true"));
+        let reply = crate::pq_hybrid::PqHybridServerReply {
+            s_pub: hex_decode(&extract_json_str(&hs, "s_pub_hex")).unwrap().try_into().unwrap(),
+            s_nonce: hex_decode(&extract_json_str(&hs, "s_nonce_hex")).unwrap().try_into().unwrap(),
+            s_confirm: hex_decode(&extract_json_str(&hs, "s_confirm_hex")).unwrap().try_into().unwrap(),
+        };
+        let (mut cli, tr_c) = crate::pq_hybrid::client_hybrid_finish(
+            &client_state,
+            &reply,
+            DEFAULT_BASIS_DESCRIPTOR,
+            b"unit-test-psk-20261225",
+        )
+        .unwrap();
+        let confirm_body = format!("{{\"c_confirm_hex\":\"{}\"}}", hex_encode(&tr_c.c_confirm));
+        let conf = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-pq\r\nX-Neuralese-Session-Id: sess-pq\r\n\r\n{confirm_body}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(conf.starts_with("HTTP/1.1 200 OK"), "{conf}");
+
+        let thought: Vec<f64> = (0..64).map(|i| (i as f64 * 0.17).cos()).collect();
+        let frame = cli.pack_frame(&thought).unwrap();
+        let verify = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-pq\r\nX-Neuralese-Session-Id: sess-pq\r\n\r\n{{\"frame_hex\":\"{}\"}}",
+                hex_encode(&frame)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(verify.starts_with("HTTP/1.1 200 OK"), "{verify}");
+        assert!(verify.contains("\"ntp04_verified\":true"), "{verify}");
     }
 
 }

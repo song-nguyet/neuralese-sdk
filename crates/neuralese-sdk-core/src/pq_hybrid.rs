@@ -152,13 +152,19 @@ impl Drop for PqHybridClientState {
 
 /// Build a PQ hybrid client offer to a server ML-KEM prekey and X25519 public key.
 pub fn client_hybrid_offer(
-    prekey: &PqHybridServerPrekey,
+    server_mlkem_ek: &[u8],
     client_x25519_priv: &[u8; 32],
     c_nonce: &[u8; 32],
 ) -> Result<(PqHybridClientOffer, PqHybridClientState), String> {
+    if server_mlkem_ek.len() != PQ_MLKEM768_EK_BYTES {
+        return Err(format!(
+            "ML-KEM-768 server public key length {} != {PQ_MLKEM768_EK_BYTES}",
+            server_mlkem_ek.len()
+        ));
+    }
     let c_pub = x25519_public_key(client_x25519_priv);
     let mut ek_arr = ml_kem::kem::Key::<EncapsulationKey>::default();
-    ek_arr.copy_from_slice(&prekey.mlkem_public);
+    ek_arr.copy_from_slice(server_mlkem_ek);
     let ek = EncapsulationKey::new(&ek_arr).map_err(|_| "invalid ML-KEM-768 server public key".to_string())?;
     let (ct, shared) = ek.encapsulate();
     let mut mlkem_shared = [0u8; 32];
@@ -173,7 +179,7 @@ pub fn client_hybrid_offer(
         mlkem_shared,
         c_pub,
         c_nonce: *c_nonce,
-        mlkem_ek: prekey.mlkem_public.clone(),
+        mlkem_ek: server_mlkem_ek.to_vec(),
         mlkem_ct,
     };
     Ok((offer, state))
@@ -273,7 +279,7 @@ mod tests {
         let psk = b"pq-hybrid-test-psk";
 
         let (offer, state) =
-            client_hybrid_offer(&prekey, &client_x_priv, &c_nonce).unwrap();
+            client_hybrid_offer(prekey.mlkem_public_bytes(), &client_x_priv, &c_nonce).unwrap();
         let offer_bytes = offer.to_bytes();
         assert_eq!(offer_bytes.len(), PQ_CLIENT_OFFER_BYTES);
         let parsed_offer = PqHybridClientOffer::from_bytes(&offer_bytes).unwrap();
@@ -305,7 +311,7 @@ mod tests {
     fn hybrid_tamper_wrong_psk_and_bad_lengths_rejected() {
         let prekey = fixed_prekey();
         let (offer, state) =
-            client_hybrid_offer(&prekey, &[0x22u8; 32], &[0x33u8; 32]).unwrap();
+            client_hybrid_offer(prekey.mlkem_public_bytes(), &[0x22u8; 32], &[0x33u8; 32]).unwrap();
         let psk = b"pq-hybrid-test-psk";
 
         let mut bad_ct = offer.clone();

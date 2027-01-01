@@ -29,7 +29,7 @@ Both sides derive a normal `Ntp04Session`, so resulting sessions can use v0.4 (`
 - **Authentication:** non-empty PSK is required by the helper; empty PSK is rejected, avoiding the v0.4 unauthenticated-ephemeral mode for this extension.
 - **Bounded codecs:** offer/reply decoders require exact fixed lengths; malformed lengths fail closed.
 - **Graph binding / tampering:** tests verify that tampering the ML-KEM ciphertext, server confirmation, or using a wrong PSK causes client verification failure.
-- **Not wire-integrated yet:** no v0.4/v0.5 frame field or HTTP endpoint carries the 1152-byte offer / 96-byte reply; callers must transport them in an agreed extension channel. It does not silently change `0x05` or `0x06` wire bytes.
+- **HTTP extension surface (not a frame version change):** the proxy exposes `POST /v2/ntp-pq-prekey` (returns `mlkem_ek_hex` + default basis descriptor) and `POST /v2/ntp-pq-handshake` (accepts `c_pub_hex`, `c_nonce_hex`, `mlkem_ct_hex`, returns `s_pub_hex`, `s_nonce_hex`, `s_confirm_hex`). The established session is pending until the normal `POST /v2/ntp04-confirm` with the client's `c_confirm_hex`, then behaves as a normal `Ntp04Session` for v0.4/v0.5 frames. v0.4 (`0x05`) and v0.5 (`0x06`) frame bytes are unchanged; no silent downgrade occurs because the caller explicitly chooses the PQ handshake route.
 - **Not audited:** `ml-kem 0.3.8` is pure Rust but its upstream docs warn it has never been independently audited; this extension is research code, not production post-quantum cryptography.
 - **Not post-quantum identity/prekey management:** the server ML-KEM prekey must be authenticated separately (e.g., pinned or signed); this module only defines the hybrid key schedule and message codecs.
 
@@ -41,7 +41,9 @@ Both sides derive a normal `Ntp04Session`, so resulting sessions can use v0.4 (`
 - offer/reply fixed-length codec round-trip;
 - full client/server handshake transcript and confirmation equality;
 - derived sessions successfully exchanging v0.4 frames;
-- tampered ML-KEM ciphertext, tampered `s_confirm`, wrong PSK, empty PSK, and malformed lengths rejected.
+- tampered ML-KEM ciphertext, tampered `s_confirm`, wrong PSK, empty PSK, and malformed lengths rejected;
+- HTTP proxy E2E: prekey fetch, offer/reply handshake, `c_confirm`, then a v0.4 frame packed by the hybrid-derived client session verifies through `/v2/ntp04-verify-unpack`;
+- low-order/all-zero X25519 peer public keys rejected.
 
 Run with:
 
