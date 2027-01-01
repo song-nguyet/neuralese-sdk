@@ -2449,7 +2449,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         let halted = state.is_halted();
         let status_label = if halted { "halted" } else { "ok" };
         let json = format!(
-            "{{\"status\":\"{status_label}\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4,v0.5\",\"halted\":{halted},\"pq_required\":{}}}",
+            "{{\"status\":\"{status_label}\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4,v0.5,v0.6,v0.7,v0.8\",\"halted\":{halted},\"pq_required\":{}}}",
             config.pq_required
         );
         return http_json_response_ext("200 OK", "Active-NTP2-v4.3.0", &json, allowed_origin, "");
@@ -3363,7 +3363,7 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
             "verify_ok",
         );
         let json = format!(
-            "{{\"protocol\":\"NTP-frame-v0.5\",\"frame_versions\":[\"0x05\",\"0x06\"],\"handshake_modes\":[\"x25519\",\"x25519+ml-kem-768\"],\"pq_required\":{},\"v04_handshake_allowed\":{v04_handshake_allowed},\"psk_bound\":{psk_bound},\"pq\":{{\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"prekey_signature\":\"ML-DSA-65\",\"prekey_bundle_bytes\":{PQ_PREKEY_BUNDLE_BYTES},\"offer_bytes\":{PQ_CLIENT_OFFER_BYTES},\"reply_bytes\":{PQ_SERVER_REPLY_BYTES}}}}}",
+            "{{\"protocol\":\"NTP-frame-v0.8\",\"frame_versions\":[\"0x05\",\"0x06\",\"0x07\",\"0x08\",\"0x09\"],\"proof_frames\":[{{\"wire_version\":\"0x06\",\"protocol\":\"NTP-frame-v0.5\",\"statement\":\"poseidon2_opening\"}},{{\"wire_version\":\"0x07\",\"protocol\":\"NTP-frame-v0.6\",\"statement\":\"opening_plus_sspj_mask\"}},{{\"wire_version\":\"0x08\",\"protocol\":\"NTP-frame-v0.7\",\"statement\":\"opening_plus_sspj_mask_plus_linear_field_payload\"}},{{\"wire_version\":\"0x09\",\"protocol\":\"NTP-frame-v0.8\",\"statement\":\"opening_plus_sspj_mask_plus_quantized_mera_payload\"}}],\"handshake_modes\":[\"x25519\",\"x25519+ml-kem-768\"],\"pq_required\":{},\"v04_handshake_allowed\":{v04_handshake_allowed},\"psk_bound\":{psk_bound},\"pq\":{{\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"prekey_signature\":\"ML-DSA-65\",\"prekey_bundle_bytes\":{PQ_PREKEY_BUNDLE_BYTES},\"offer_bytes\":{PQ_CLIENT_OFFER_BYTES},\"reply_bytes\":{PQ_SERVER_REPLY_BYTES}}}}}",
             config.pq_required
         );
         return http_json_response_ext("200 OK", "NTP-Capabilities", &json, allowed_origin, "");
@@ -8837,7 +8837,9 @@ mod tests {
         assert!(caps.contains("\"prekey_signature\":\"ML-DSA-65\""), "{caps}");
         assert!(caps.contains("\"prekey_bundle_bytes\":6470"), "{caps}");
         assert!(caps.contains("\"psk_bound\":true"), "{caps}");
-        assert!(caps.contains("\"frame_versions\":[\"0x05\",\"0x06\"]"), "{caps}");
+        assert!(caps.contains("\"protocol\":\"NTP-frame-v0.8\""), "{caps}");
+        assert!(caps.contains("\"frame_versions\":[\"0x05\",\"0x06\",\"0x07\",\"0x08\",\"0x09\"]"), "{caps}");
+        assert!(caps.contains("opening_plus_sspj_mask_plus_quantized_mera_payload"), "{caps}");
 
         let zeros64 = "00".repeat(32);
         let v04_body = format!("{{\"c_pub_hex\":\"{zeros64}\",\"c_nonce_hex\":\"{zeros64}\"}}");

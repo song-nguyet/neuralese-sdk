@@ -49,7 +49,8 @@ Both sides derive a normal `Ntp04Session`, so resulting sessions can use v0.4 (`
   - `GET /health` and `POST /v2/ntp-capabilities` report `pq_required: true`.
 - **Client policy:** a client that requires PQ can send `"require_pq": true` in a `/v2/ntp04-handshake` body. Even on a server with optional PQ policy, the v0.4 handshake is rejected with `426 NTP-PQ-Required` and no session is created; the client must use `/v2/ntp-pq-handshake`. A non-boolean `require_pq` value returns `400`.
 - **Capabilities endpoint:** `POST /v2/ntp-capabilities` (bearer-authenticated) returns:
-  - `protocol: "NTP-frame-v0.5"`, `frame_versions: ["0x05","0x06"]`;
+  - `protocol: "NTP-frame-v0.8"`, `frame_versions: ["0x05","0x06","0x07","0x08","0x09"]`;
+  - `proof_frames` metadata mapping `0x06/0x07/0x08/0x09` to v0.5/v0.6/v0.7/v0.8 statements;
   - `handshake_modes: ["x25519","x25519+ml-kem-768"]`;
   - `pq_required`, `v04_handshake_allowed`, `psk_bound`;
   - `pq: { protocol: "NTP-PQ-Hybrid-v1", kex: "X25519+ML-KEM-768", prekey_signature: "ML-DSA-65", prekey_bundle_bytes: 6470, offer_bytes: 1152, reply_bytes: 96 }`.
