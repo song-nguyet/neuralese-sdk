@@ -8418,6 +8418,134 @@ mod tests {
     }
 
 
+    #[test]
+    fn test_ntp08_live_tcp_handshake_pack_verify_replay_tamper() {
+        let cfg = auth_config("tok-live-ntp08");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(ProxyState::default());
+        let state_probe = Arc::clone(&state);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shutdown_srv = Arc::clone(&shutdown);
+        let srv_handle = thread::spawn(move || {
+            serve_listener_until(
+                listener,
+                Arc::new(cfg.clone()),
+                Arc::clone(&state),
+                4,
+                Some(shutdown_srv),
+            )
+            .unwrap();
+        });
+
+        let (c_priv, c_pub, c_nonce) = test_client_keypair(0x77);
+        let body = format!(
+            "{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\"}}",
+            hex_encode(&c_pub),
+            hex_encode(&c_nonce)
+        );
+        let hs = live_http(
+            addr,
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-live-ntp08\r\nX-Neuralese-Session-Id: sess-live-ntp08\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            ),
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+        let s_pub: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_pub_hex")).unwrap().try_into().unwrap();
+        let s_nonce: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_nonce_hex")).unwrap().try_into().unwrap();
+        let (mut cli, tr_c) = Ntp04Session::from_handshake(
+            Role::Client,
+            &c_priv,
+            &s_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            b"unit-test-psk-20261225",
+        )
+        .unwrap();
+        let s_confirm: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_confirm_hex")).unwrap().try_into().unwrap();
+        Ntp04Session::verify_peer_confirm(&tr_c.s_confirm, &s_confirm).unwrap();
+        let confirm_body = format!("{{\"c_confirm_hex\":\"{}\"}}", hex_encode(&tr_c.c_confirm));
+        let confirmed = live_http(
+            addr,
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-live-ntp08\r\nX-Neuralese-Session-Id: sess-live-ntp08\r\nContent-Length: {}\r\n\r\n{}",
+                confirm_body.len(),
+                confirm_body
+            ),
+        );
+        assert!(confirmed.starts_with("HTTP/1.1 200 OK"), "{confirmed}");
+
+        let mut vector = crate::ntp_v06::ntp06_canonical_sspj_vector();
+        for i in 0..32 {
+            vector[i] = (i as f64 - 16.0) * 0.03125;
+        }
+        let vector_json = vector.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(",");
+        let pack_body = format!("{{\"thought\":[{vector_json}]}}");
+        let pack = live_http(
+            addr,
+            &format!(
+                "POST /v2/ntp08-pack HTTP/1.1\r\nAuthorization: Bearer tok-live-ntp08\r\nX-Neuralese-Session-Id: sess-live-ntp08\r\nContent-Length: {}\r\n\r\n{}",
+                pack_body.len(),
+                pack_body
+            ),
+        );
+        assert!(pack.starts_with("HTTP/1.1 200 OK"), "{pack}");
+        assert!(pack.contains("\"proof_verified\":true"), "{pack}");
+        let server_frame = hex_decode(&extract_json_str(&pack, "frame_hex")).unwrap();
+        cli.verify_v08(&server_frame).expect("client verifies live S2C frame");
+
+        let c2s = cli.pack_v08(&vector).expect("client C2S frame");
+        let c2s_hex = hex_encode(&c2s);
+        let verify_body = format!("{{\"frame_hex\":\"{c2s_hex}\"}}");
+        let verify = live_http(
+            addr,
+            &format!(
+                "POST /v2/ntp08-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-live-ntp08\r\nX-Neuralese-Session-Id: sess-live-ntp08\r\nContent-Length: {}\r\n\r\n{}",
+                verify_body.len(),
+                verify_body
+            ),
+        );
+        assert!(verify.starts_with("HTTP/1.1 200 OK"), "{verify}");
+        assert!(verify.contains("\"ntp08_verified\":true"), "{verify}");
+        assert!(verify.contains("\"proof_verified\":true"), "{verify}");
+        assert!(verify.contains("\"wire_version\":\"0x09\""), "{verify}");
+        assert!(verify.contains("\"bulk_projection\":[910761952,577513129,792857880,209276199]"), "{verify}");
+        let replay = live_http(
+            addr,
+            &format!(
+                "POST /v2/ntp08-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-live-ntp08\r\nX-Neuralese-Session-Id: sess-live-ntp08\r\nContent-Length: {}\r\n\r\n{}",
+                verify_body.len(),
+                verify_body
+            ),
+        );
+        assert!(replay.starts_with("HTTP/1.1 400 Bad Request"), "{replay}");
+        let mut tampered = c2s.clone();
+        tampered[28] ^= 1;
+        let tampered_body = format!("{{\"frame_hex\":\"{}\"}}", hex_encode(&tampered));
+        let tampered_resp = live_http(
+            addr,
+            &format!(
+                "POST /v2/ntp08-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-live-ntp08\r\nX-Neuralese-Session-Id: sess-live-ntp08\r\nContent-Length: {}\r\n\r\n{}",
+                tampered_body.len(),
+                tampered_body
+            ),
+        );
+        assert!(tampered_resp.starts_with("HTTP/1.1 400 Bad Request"), "{tampered_resp}");
+        let sessions = state_probe.ntp04_sessions.lock().unwrap();
+        let entry = sessions.get("sess-live-ntp08").expect("session");
+        assert_eq!(entry.session.recv_window.highest_seq, 1);
+        assert!(entry.session.recv_window.initialized);
+        drop(sessions);
+
+        shutdown.store(true, Ordering::Release);
+        let _ = TcpStream::connect(addr);
+        srv_handle.join().unwrap();
+    }
+
+
     fn pq_handshake_body(
         bundle: &crate::pq_hybrid::PqPrekeyBundle,
         now_unix: u64,

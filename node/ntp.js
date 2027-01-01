@@ -1224,6 +1224,123 @@ function verifyNtp07Frame(session, frame, verifyProof) {
   };
 }
 
+// ---------------------------------------------------------------- NTP v0.8 (quantized-MERA payload)
+const NTP08_WIRE_VERSION = 0x09;
+const NTP08_FLAGS = 0x1f;
+let NTP08_MATRIX_CACHE = null;
+
+function ntp08MeraMatrix() {
+  if (NTP08_MATRIX_CACHE) return NTP08_MATRIX_CACHE;
+  const rows = Array.from({ length: 4 }, () => new Array(64).fill(0));
+  for (let i = 0; i < 64; i += 1) {
+    const basis = new Array(64).fill(0);
+    basis[i] = 1;
+    const bulk = meraCompress(basis);
+    for (let j = 0; j < 4; j += 1) {
+      const q = Math.round(bulk[j] * 2 ** 30);
+      rows[j][i] = ((q % BABYBEAR_PRIME) + BABYBEAR_PRIME) % BABYBEAR_PRIME;
+    }
+  }
+  NTP08_MATRIX_CACHE = rows;
+  return rows;
+}
+
+function ntp08PayloadWordsFromWords(words) {
+  const matrix = ntp08MeraMatrix();
+  const P = BigInt(BABYBEAR_PRIME);
+  const signed = words.map((w) => (w >= 0x80000000 ? BigInt(w - 0x100000000) : BigInt(w)));
+  return matrix.map((row) => {
+    let acc = 0n;
+    for (let i = 0; i < 64; i += 1) acc = (acc + BigInt(row[i]) * signed[i]) % P;
+    if (acc < 0n) acc += P;
+    return Number(acc);
+  });
+}
+
+function ntp08CanonicalWords(vector) {
+  if (vector.length !== 64) fail('NTP v0.8 requires exactly 64 coordinates');
+  return vector.map((v, i) => {
+    const word = canonicalCoordinate(v);
+    if (word === null) fail(`coordinate ${i} is off the canonical 2^-28 grid in [-4, 4]`);
+    return word;
+  });
+}
+
+function ntp08SanitizeVector(vector) {
+  if (vector.length !== 64) fail('NTP v0.8 requires exactly 64 coordinates');
+  for (let i = 0; i < 64; i += 1) {
+    if (!Number.isFinite(Number(vector[i]))) fail(`NTP v0.8 non-finite input value at index ${i}`);
+  }
+  return vector.slice(0, 32).map(Number).concat(ntp06MaskF64());
+}
+
+function ntp08PayloadWords(vector) {
+  return ntp08PayloadWordsFromWords(ntp08CanonicalWords(vector));
+}
+
+function packNtp08Frame(session, vector, proof) {
+  if (!proof || proof.length === 0) fail('v0.8 proof is empty');
+  if (proof.length > NTP05_MAX_PROOF_BYTES) fail('v0.8 proof exceeds cap');
+  const sanitized = ntp08SanitizeVector(vector);
+  const words = ntp08CanonicalWords(sanitized);
+  const payload = ntp08PayloadWordsFromWords(words);
+  const nextSeq = session.sendSeq + 1n;
+  const context = { session_id: session.sessionId, basis_id: session.basisId, epoch: session.epoch, seq: Number(nextSeq) };
+  const commitment = ntp05CommitmentWords(sanitized, context);
+  const epochSeq = (BigInt(session.epoch) << 48n) | nextSeq;
+  const header = Buffer.concat([
+    NTP2_MAGIC,
+    Buffer.from([NTP08_WIRE_VERSION, NTP08_FLAGS]),
+    u16le(session.sessionId), u16le(64), u16le(4),
+    u64le(epochSeq),
+    u64le(session.basisId),
+    Buffer.concat(commitment.map((w) => u32le(w))),
+    u32le(proof.length),
+  ]);
+  const prefix = Buffer.concat([header, proof]);
+  const pt = Buffer.alloc(16);
+  payload.forEach((w, i) => pt.writeUInt32LE(w >>> 0, i * 4));
+  const { ct, tag } = aeadSeal(session.sendKeys.aeadKey, makeNonce(session.sendKeys.nonceIv, epochSeq), prefix, pt);
+  session.sendSeq = nextSeq;
+  return Buffer.concat([prefix, ct, tag]);
+}
+
+function parseNtp08Header(frame) {
+  if (frame.length < NTP05_FRAME_HEADER_LEN + NTP05_TRAILER_LEN) fail('NTP v0.8 frame too short');
+  if (!frame.subarray(0, 4).equals(NTP2_MAGIC)) fail('Invalid NTP magic bytes');
+  if (frame[4] !== NTP08_WIRE_VERSION) fail(`Unsupported NTP v0.8 wire version 0x${frame[4].toString(16)}`);
+  if (frame[5] !== NTP08_FLAGS) fail(`NTP v0.8 flags mismatch: got 0x${frame[5].toString(16)}, expected 0x${NTP08_FLAGS.toString(16)}`);
+  const patched = Buffer.from(frame);
+  patched[4] = NTP05_WIRE_VERSION;
+  patched[5] = NTP05_FLAGS;
+  const parsed = parseNtp05Header(patched);
+  return { ...parsed, version: NTP08_WIRE_VERSION, flags: NTP08_FLAGS };
+}
+
+function verifyNtp08Frame(session, frame, verifyProof) {
+  if (typeof verifyProof !== 'function') fail('verify_proof callback is required for NTP v0.8');
+  const header = parseNtp08Header(frame);
+  if (header.session_id !== session.sessionId) fail('NTP v0.8 session_id mismatch');
+  if (header.epoch !== session.epoch) fail('NTP v0.8 epoch mismatch');
+  if (header.basis_id !== session.basisId) fail('NTP v0.8 basis_id mismatch');
+  const pt = aeadOpen(session.recvKeys.aeadKey, makeNonce(session.recvKeys.nonceIv, header.epoch_seq), frame.subarray(0, header.aad_end), header.ciphertext, header.tag);
+  if (pt.length !== 16) fail('NTP v0.8 payload length mismatch');
+  const payload = [0, 4, 8, 12].map((off) => pt.readUInt32LE(off));
+  if (payload.some((w) => w >= BABYBEAR_PRIME)) fail('NTP v0.8 payload field word is not canonical BabyBear');
+  if (!verifyProof(header.commitment, { session_id: header.session_id, basis_id: header.basis_id.toString(), epoch: header.epoch, seq: header.seq }, header.proof, payload)) {
+    fail('NTP v0.8 proof/payload verification failed');
+  }
+  session.window.checkFresh(BigInt(header.seq));
+  session.window.accept(BigInt(header.seq));
+  return {
+    version: header.version,
+    flags: header.flags,
+    context: { session_id: header.session_id, basis_id: header.basis_id.toString(), epoch: header.epoch, seq: header.seq },
+    commitment: header.commitment,
+    bulk_projection: payload,
+  };
+}
+
 module.exports = {
   NtpError,
   sha256,
@@ -1274,4 +1391,14 @@ module.exports = {
   packNtp07Frame,
   parseNtp07Header,
   verifyNtp07Frame,
+  NTP08_WIRE_VERSION,
+  NTP08_FLAGS,
+  ntp08MeraMatrix,
+  ntp08PayloadWordsFromWords,
+  ntp08PayloadWords,
+  ntp08CanonicalWords,
+  ntp08SanitizeVector,
+  packNtp08Frame,
+  parseNtp08Header,
+  verifyNtp08Frame,
 };

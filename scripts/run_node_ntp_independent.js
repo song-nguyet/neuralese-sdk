@@ -646,6 +646,48 @@ function runV06() {
       && seen.context.seq === 1
       && replayRejected;
   });
+  add('v08_quantized_mera_payload_conformance', () => {
+    const vec = new Array(32).fill(0).map((_, i) => (i - 16) * 0.03125).concat(ntp.ntp06MaskF64());
+    const payload = ntp.ntp08PayloadWords(vec);
+    return payload.length === 4
+      && payload[0] === 910761952
+      && payload[1] === 577513129
+      && payload[2] === 792857880
+      && payload[3] === 209276199;
+  });
+  add('v08_frame_aead_conformance', () => {
+    const cPriv = Buffer.alloc(32, 0x75);
+    const sPriv = Buffer.alloc(32, 0x76);
+    const cNonce = Buffer.alloc(32, 0x77);
+    const sNonce = Buffer.alloc(32, 0x78);
+    const psk = Buffer.from('ntp08-python-frame-psk', 'ascii');
+    const cli = ntp.Ntp04Session.fromHandshake('client', cPriv, ntp.x25519Public(sPriv), cNonce, sNonce, ntp.DEFAULT_BASIS_DESCRIPTOR, psk).session;
+    const srv = ntp.Ntp04Session.fromHandshake('server', sPriv, ntp.x25519Public(cPriv), cNonce, sNonce, ntp.DEFAULT_BASIS_DESCRIPTOR, psk).session;
+    const vec = new Array(32).fill(0).map((_, i) => (i - 16) * 0.03125).concat(ntp.ntp06MaskF64());
+    const proof = Buffer.from('N8B1dummy', 'ascii');
+    const frame = ntp.packNtp08Frame(cli, vec, proof);
+    const expected = '4e545032091faab4400004000100000000000000b60c95c8695b2746aacbb70cdb481c0f9959222b593aaf2be5b2f8470d9c5b6453ac3d4c04184e15090000004e38423164756d6d797afb1063a5433931b463bf802d42ebc7d09092555eefb467a206d7cb2ac6d48a';
+    let replayRejected = false;
+    let seen = null;
+    const unp = ntp.verifyNtp08Frame(srv, frame, (commitment, context, rawProof, payload) => {
+      seen = { commitment, context, rawProof, payload };
+      return payload.length === 4
+        && payload[0] === 910761952
+        && payload[1] === 577513129
+        && payload[2] === 792857880
+        && payload[3] === 209276199;
+    });
+    try {
+      ntp.verifyNtp08Frame(srv, frame, () => true);
+    } catch (_) {
+      replayRejected = true;
+    }
+    return frame.toString('hex') === expected
+      && seen.rawProof.equals(proof)
+      && seen.context.seq === 1
+      && unp.bulk_projection.join(',') === '910761952,577513129,792857880,209276199'
+      && replayRejected;
+  });
   const failed = checks.filter((c) => !c.ok);
   return { total: checks.length, passed: checks.length - failed.length, failed: failed.length, checks, failures: failed };
 }
