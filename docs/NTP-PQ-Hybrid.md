@@ -76,12 +76,28 @@ All routes are bearer-authenticated like the other `/v2/*` routes.
 
 v0.4 (`0x05`) and v0.5 (`0x06`) frame bytes are unchanged; no silent downgrade occurs because the caller explicitly chooses the PQ handshake route.
 
+## Persistent prekey state (restart-safe pinning)
+
+Set `NEURALESE_PQ_PREKEY_STATE_PATH=/path/to/pq_prekey.state` on the proxy to persist the PQ prekey manager across restarts. Without persistence, each restart generates a new ML-DSA signing identity, breaking clients that pinned the previous signing-key fingerprint.
+
+- **Format:** fixed **173-byte** binary blob (`PQ_PREKEY_STATE_BYTES`):
+  - magic `NQP1` (4 B), version `1` (1 B);
+  - ML-DSA-65 signing seed (32 B);
+  - ML-KEM-768 prekey seed (64 B);
+  - `prekey_id`, `next_prekey_id`, `issued_unix`, `expires_unix`, `ttl_secs` (5 × u64 LE = 40 B);
+  - SHA-256 checksum of the preceding 141 bytes (32 B).
+- **Write path:** atomic `0o600` temp file + `fsync` + rename via the same private-file writer used for counter state; temporary buffers holding the seeds are zeroized after write.
+- **Load path:** exact length, magic/version, SHA-256 checksum, TTL bounds (`1..=604800`), validity-window consistency, and `next_prekey_id == prekey_id + 1` are validated; the ML-KEM prekey and ML-DSA bundle are reconstructed from the stored seeds and the ML-DSA signature is verified. Corrupt, truncated, or trailing-byte files fail closed at proxy startup (the proxy refuses to start).
+- **Rotation/expiry/revocation:** initial creation, `rotate`, `revoke_and_rotate`, and auto-rotation on expiry (`ensure_fresh`) are persisted immediately. If loaded state is expired, the manager rotates before serving and rewrites the state file. Restarting with the same file preserves the signing identity fingerprint and active `prekey_id`, so pinned clients and prekey-ID checks remain valid.
+- **At-rest warning:** the state file **contains secret ML-DSA and ML-KEM seeds in plaintext**. It relies on OS file permissions/disk protection; the checksum detects random corruption but is **not** a MAC or signature against an attacker who can write the file (and can recompute it). Use an OS keystore/full-disk encryption or an external secret if disk confidentiality is required. This state file is not compatible with or a substitute for the session counter-state file (`NEURALESE_COUNTER_STATE_PATH`).
+
 ## Security properties and limits
 
 - **Hybrid confidentiality:** session keys require both the X25519 DH secret and the ML-KEM shared secret (plus PSK); breaking one primitive alone does not recover them. ML-KEM-768 uses a rotating server prekey; server X25519 is ephemeral per handshake.
 - **Prekey authentication:** the ML-DSA-65 signature binds prekey ID, validity window, ML-KEM EK, and signing public key. **A client must pin `signing_key_fingerprint_hex` (or obtain the bundle through a trusted channel)**: without a pin, an active attacker can replace both the signing key and signature with a self-signed bundle. The required PSK still prevents session key establishment against such a MITM at the confirm step, but the prekey signature/pin is what authenticates the bundle itself. Rotation keeps the same signing identity, so a pinned fingerprint remains stable across prekey rotations.
 - **Prekey freshness / revocation:** expiry is enforced against the server’s wall clock (`issued_unix <= now < expires_unix`); clients applying `verify_at` should use their own current time and allow for clock skew at the application layer. Rotation/revocation replaces the active `prekey_id`; old IDs are rejected at handshake. There is no distributed CRL or cross-server revocation propagation, and established sessions survive prekey revocation.
 - **Bounded codecs:** offer/reply/bundle decoders require exact fixed lengths; malformed lengths fail closed. Bundle size is fixed at 6470 bytes (hex ~12.9 KB).
+- **Persistent state:** `NEURALESE_PQ_PREKEY_STATE_PATH` persists the seeded signer/prekey across restarts with checksum validation, `0o600` atomic writes, and fail-closed startup on corruption; the file contains plaintext secret seeds and is not encrypted (see above).
 - **Graph binding / tampering:** tests verify that tampering the ML-KEM ciphertext, server confirmation, wrong PSK, tampered bundle fields (EK, signing key, signature, prekey ID, expiry, version), wrong pin, expired/not-yet-valid bundle, and stale prekey IDs are rejected.
 - **Zeroization:** ML-KEM prekey seed and ML-DSA signing seed are zeroized on drop; the ML-DSA crate is built with its `zeroize` feature.
 - **Not audited:** both `ml-kem 0.3.8` and `ml-dsa 0.1.3` warn upstream that they have never been independently audited; this extension is research code, not production post-quantum cryptography.
@@ -94,6 +110,7 @@ v0.4 (`0x05`) and v0.5 (`0x06`) frame bytes are unchanged; no silent downgrade o
 - bundle signature verification with pin; rejection of wrong pin, tampered EK/vk/signature/ID/expiry/version, swapped signing key, wrong lengths/trailing bytes, and invalid TTLs;
 - client offer from signed bundle, pin failure and tampered-bundle rejection before encapsulation;
 - manager rotation, auto-rotation on expiry, stale prekey ID rejection, revocation requiring active ID, same signing fingerprint across rotations, and a full rotated-prekey handshake exchanging a v0.4 frame;
+- persisted state round-trip (including after rotation), checksum/magic/version/tamper/truncation/trailing rejection;
 - offer/reply fixed-length codec round-trip, full client/server handshake transcript equality, tampered ML-KEM ciphertext/confirm, wrong/empty PSK, malformed lengths, low-order/all-zero X25519 peer keys rejected.
 
 `http_proxy::tests` covers:
@@ -102,6 +119,7 @@ v0.4 (`0x05`) and v0.5 (`0x06`) frame bytes are unchanged; no silent downgrade o
 - required `prekey_id` handshake, confirm, pack/verify v0.4 frame through `/v2/ntp04-verify-unpack`;
 - auth-protected rotate/revoke, stale prekey IDs return `409` and do not create sessions, missing `prekey_id` returns `400`, rotation/revocation preserves signing pin, established sessions survive revocation, and expiry auto-rotates on prekey fetch.
 - downgrade policy: `NEURALESE_PQ_REQUIRED`/`pq_required: true` rejects `/v2/ntp04-handshake` with `426 NTP-PQ-Required` and creates no session; client `require_pq: true` is rejected on a v0.4 handshake even when the server policy is optional; malformed JSON is still gated; `/v2/ntp-capabilities` advertises versions/modes/policy and requires bearer auth; health reports `pq_required`; PQ handshake remains available under required policy and reports negotiated fields.
+- persistence: state file created `0o600`, identical signed bundle/pin survives restart, rotation persists and a restarted server accepts the rotated prekey with the pinned fingerprint, corrupted/truncated state fails closed, and expired persisted state auto-rotates + rewrites on load.
 
 Run with:
 
