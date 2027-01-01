@@ -89,3 +89,4 @@ release build; conformance vector first half + SSPJ mask):
 3. **Same draft proof system.** Plonky3 `0.8.0` hiding-FRI parameters are the v0.5 draft configuration (~96-bit simple heuristic, 40 queries, 16-bit grinding); not audited production cryptography.
 4. **Rust-only STARK verifier.** Python/Node implement deterministic mask/projection helpers only; no Python/Node STARK proof verification.
 5. **v0.4/v0.5/v0.6 unchanged and non-interchangeable:** version and flags are exact; a v0.7 verifier rejects other versions and vice versa.
+6. Opt-in **NTP v0.8 (`0x09`)** keeps this linear-binding construction but uses a fixed-point (`2^30`) quantized version of the actual 4×64 MERA matrix instead of the pseudo-random v0.7 matrix; see [`NTP-v0.8.md`](./NTP-v0.8.md).

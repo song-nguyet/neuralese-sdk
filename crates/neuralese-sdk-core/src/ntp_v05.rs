@@ -642,6 +642,7 @@ struct OpeningAir {
     header: [Val; NTP05_HEADER_LEN],
     sspj_mask: Option<[u32; 32]>,
     linear_payload: Option<[u32; 4]>,
+    linear_matrix: Option<[[u32; 64]; 4]>,
 }
 
 impl OpeningAir {
@@ -651,6 +652,7 @@ impl OpeningAir {
             header: ntp05_header(context),
             sspj_mask: None,
             linear_payload: None,
+            linear_matrix: None,
         }
     }
 
@@ -664,6 +666,7 @@ impl OpeningAir {
             header: ntp05_header(context),
             sspj_mask: Some(sspj_mask),
             linear_payload: None,
+            linear_matrix: None,
         }
     }
 
@@ -672,12 +675,14 @@ impl OpeningAir {
         context: &Ntp05Context,
         sspj_mask: Option<[u32; 32]>,
         linear_payload: [u32; 4],
+        linear_matrix: [[u32; 64]; 4],
     ) -> Self {
         Self {
             commitment: core::array::from_fn(|i| Val::new(commitment[i])),
             header: ntp05_header(context),
             sspj_mask,
             linear_payload: Some(linear_payload),
+            linear_matrix: Some(linear_matrix),
         }
     }
 }
@@ -733,7 +738,9 @@ impl BaseAir<Val> for OpeningAir {
             }
         }
         if self.linear_payload.is_some() {
-            let coeffs = ntp_linear_projection_matrix();
+            let coeffs = self
+                .linear_matrix
+                .expect("linear matrix must accompany linear payload");
             let coef_base = OPENING_PERIODIC_COLUMNS + if self.sspj_mask.is_some() { 32 } else { 0 };
             for j in 0..4usize {
                 for slot in 0..3usize {
@@ -1020,7 +1027,7 @@ pub fn opening_trace(
     words: &[u32; NTP05_COORDS],
     context: &Ntp05Context,
 ) -> RowMajorMatrix<Val> {
-    opening_trace_ext(words, context, None)
+    opening_trace_ext(words, context, None, None)
 }
 
 /// Build a trace, optionally appending 4 accumulator columns for the v0.7 linear statement.
@@ -1028,6 +1035,7 @@ fn opening_trace_ext(
     words: &[u32; NTP05_COORDS],
     context: &Ntp05Context,
     linear_payload: Option<[u32; 4]>,
+    linear_matrix: Option<[[u32; 64]; 4]>,
 ) -> RowMajorMatrix<Val> {
     let stride = if linear_payload.is_some() {
         OPENING_TRACE_WIDTH + 4
@@ -1123,7 +1131,7 @@ fn opening_trace_ext(
         }
     }
     if let Some(payload) = linear_payload {
-        let coeffs = ntp_linear_projection_matrix();
+        let coeffs = linear_matrix.expect("linear matrix must accompany linear payload");
         // Progressive accumulation: row r holds the sum over coordinate start rows before r.
         let mut start_value: Vec<Option<[u64; 4]>> = vec![None; OPENING_TRACE_HEIGHT];
         start_value[3 * OPENING_BLOCK_ROWS] = {
@@ -1243,7 +1251,15 @@ fn prove_with_config_mask(
     commitment: Commitment,
     sspj_mask: Option<[u32; 32]>,
 ) -> Result<Vec<u8>, String> {
-    prove_with_config_extras(config, words, context, commitment, sspj_mask, None)
+    prove_with_config_extras(
+        config,
+        words,
+        context,
+        commitment,
+        sspj_mask,
+        None,
+        None,
+    )
 }
 
 fn prove_with_config_extras(
@@ -1253,15 +1269,19 @@ fn prove_with_config_extras(
     commitment: Commitment,
     sspj_mask: Option<[u32; 32]>,
     linear_payload: Option<[u32; 4]>,
+    linear_matrix: Option<[[u32; 64]; 4]>,
 ) -> Result<Vec<u8>, String> {
-    let air = match (sspj_mask, linear_payload) {
-        (mask, Some(payload)) => {
-            OpeningAir::new_with_mask_and_linear(commitment, context, mask, payload)
+    let air = match (sspj_mask, linear_payload, linear_matrix) {
+        (mask, Some(payload), Some(matrix)) => {
+            OpeningAir::new_with_mask_and_linear(commitment, context, mask, payload, matrix)
         }
-        (Some(mask), None) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
-        (None, None) => OpeningAir::new(commitment, context),
+        (_, Some(_), None) => {
+            return Err("linear payload requires a linear projection matrix".to_string())
+        }
+        (Some(mask), None, _) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
+        (None, None, _) => OpeningAir::new(commitment, context),
     };
-    let trace = opening_trace_ext(words, context, linear_payload);
+    let trace = opening_trace_ext(words, context, linear_payload, linear_matrix);
     let proof = p3_uni_stark::prove(config, &air, trace, &[])
         .map_err(|error| format!("v0.5 proof generation failed: {error}"))?;
     let binary = bincode::serialize(&proof)
@@ -1361,7 +1381,15 @@ fn verify_with_config_mask(
     proof_bytes: &[u8],
     sspj_mask: Option<[u32; 32]>,
 ) -> Result<(), String> {
-    verify_with_config_extras(config, commitment, context, proof_bytes, sspj_mask, None)
+    verify_with_config_extras(
+        config,
+        commitment,
+        context,
+        proof_bytes,
+        sspj_mask,
+        None,
+        None,
+    )
 }
 
 fn verify_with_config_extras(
@@ -1371,14 +1399,18 @@ fn verify_with_config_extras(
     proof_bytes: &[u8],
     sspj_mask: Option<[u32; 32]>,
     linear_payload: Option<[u32; 4]>,
+    linear_matrix: Option<[[u32; 64]; 4]>,
 ) -> Result<(), String> {
     let proof = decode_proof_bytes(proof_bytes)?;
-    let air = match (sspj_mask, linear_payload) {
-        (mask, Some(payload)) => {
-            OpeningAir::new_with_mask_and_linear(commitment, context, mask, payload)
+    let air = match (sspj_mask, linear_payload, linear_matrix) {
+        (mask, Some(payload), Some(matrix)) => {
+            OpeningAir::new_with_mask_and_linear(commitment, context, mask, payload, matrix)
         }
-        (Some(mask), None) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
-        (None, None) => OpeningAir::new(commitment, context),
+        (_, Some(_), None) => {
+            return Err("linear payload requires a linear projection matrix".to_string())
+        }
+        (Some(mask), None, _) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
+        (None, None, _) => OpeningAir::new(commitment, context),
     };
     verify(config, &air, &proof, &[])
         .map_err(|error| format!("v0.5 proof verification failed: {error}"))
@@ -1500,6 +1532,7 @@ pub(crate) fn prove_opening_with_mask_and_linear(
         commitment,
         Some(sspj_mask),
         Some(linear_payload),
+        Some(ntp_linear_projection_matrix()),
     )?;
     Ok((commitment, Ntp05Proof(bytes)))
 }
@@ -1529,6 +1562,68 @@ pub(crate) fn verify_opening_with_mask_and_linear(
         &proof.0,
         Some(sspj_mask),
         Some(linear_payload),
+        Some(ntp_linear_projection_matrix()),
+    )
+}
+
+/// Prove opening + SSPJ mask + a caller-supplied public linear payload/matrix relation.
+pub(crate) fn prove_opening_with_mask_and_linear_matrix(
+    vector: &[f64; NTP05_COORDS],
+    context: &Ntp05Context,
+    sspj_mask: [u32; 32],
+    linear_payload: [u32; 4],
+    linear_matrix: [[u32; 64]; 4],
+) -> Result<(Commitment, Ntp05Proof), String> {
+    let words = canonical_words(vector)?;
+    for k in 0..32usize {
+        if words[32 + k] != sspj_mask[k] {
+            return Err(format!("coordinate {} does not match the SSPJ mask", 32 + k));
+        }
+    }
+    if linear_payload.iter().any(|w| *w >= BABYBEAR_PRIME) {
+        return Err("linear payload contains a non-canonical BabyBear word".to_string());
+    }
+    let commitment = ntp05_commitment(vector, context)?;
+    let config = opening_config()?;
+    let bytes = prove_with_config_extras(
+        &config,
+        &words,
+        context,
+        commitment,
+        Some(sspj_mask),
+        Some(linear_payload),
+        Some(linear_matrix),
+    )?;
+    Ok((commitment, Ntp05Proof(bytes)))
+}
+
+/// Verify opening + SSPJ mask + caller-supplied public linear payload/matrix relation.
+pub(crate) fn verify_opening_with_mask_and_linear_matrix(
+    commitment: &Commitment,
+    context: &Ntp05Context,
+    proof: &Ntp05Proof,
+    sspj_mask: [u32; 32],
+    linear_payload: [u32; 4],
+    linear_matrix: [[u32; 64]; 4],
+) -> Result<(), String> {
+    if linear_payload.iter().any(|w| *w >= BABYBEAR_PRIME) {
+        return Err("linear payload contains a non-canonical BabyBear word".to_string());
+    }
+    if proof.0.len() > MAX_NTP05_PROOF_BYTES {
+        return Err(format!(
+            "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+            proof.0.len()
+        ));
+    }
+    let config = opening_config()?;
+    verify_with_config_extras(
+        &config,
+        *commitment,
+        context,
+        &proof.0,
+        Some(sspj_mask),
+        Some(linear_payload),
+        Some(linear_matrix),
     )
 }
 
