@@ -259,22 +259,39 @@ class Ntp04Session:
             heyting_triples=heyting, bulk_ir_state=(floats[0], floats[1], floats[2], floats[3]),
         )
 
-    def save_counter_state(self, path: Path) -> None:
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(
-            json.dumps({
-                "session_id": self.session_id, "epoch": self.epoch, "send_seq": self.send_seq,
-                "recv_highest": self.recv_window.highest_seq, "recv_bitmap": self.recv_window.bitmap,
-                "recv_init": self.recv_window.initialized,
-            }) + "\n",
-            encoding="utf-8",
+    def _counter_state_mac(self, data: dict) -> bytes:
+        payload = (
+            f"session_id={int(data['session_id'])}\nepoch={int(data['epoch'])}\n"
+            f"send_seq={int(data['send_seq'])}\nrecv_highest={int(data['recv_highest'])}\n"
+            f"recv_bitmap={int(data['recv_bitmap'])}\nrecv_init={bool(data['recv_init'])}\n"
         )
+        key = hkdf_expand_sha256(self._epoch_secret, b"NTPv0.4-CounterState-MAC-v1", 32)
+        return hmac.new(key, payload.encode("utf-8"), hashlib.sha256).digest()
+
+    def save_counter_state(self, path: Path) -> None:
+        data = {
+            "session_id": self.session_id, "epoch": self.epoch, "send_seq": self.send_seq,
+            "recv_highest": self.recv_window.highest_seq, "recv_bitmap": self.recv_window.bitmap,
+            "recv_init": self.recv_window.initialized,
+        }
+        data["mac_hex"] = self._counter_state_mac(data).hex()
+        tmp = path.with_suffix(path.suffix + ".tmp")
+        tmp.write_text(json.dumps(data) + "\n", encoding="utf-8")
         os.replace(tmp, path)
 
     def load_counter_state(self, path: Path) -> None:
         data = json.loads(path.read_text(encoding="utf-8"))
         if int(data["session_id"]) != self.session_id or int(data["epoch"]) != self.epoch:
             raise ValueError("State mismatch: session_id or epoch differs")
+        mac_hex = data.get("mac_hex")
+        if not isinstance(mac_hex, str):
+            raise ValueError("counter state missing mac_hex")
+        try:
+            received_mac = bytes.fromhex(mac_hex)
+        except ValueError as exc:
+            raise ValueError("counter state malformed mac_hex") from exc
+        if len(received_mac) != 32 or not hmac.compare_digest(received_mac, self._counter_state_mac(data)):
+            raise ValueError("counter state MAC verification failed")
         self.send_seq = max(self.send_seq, int(data["send_seq"]))
         self.recv_window.highest_seq = int(data["recv_highest"])
         self.recv_window.bitmap = int(data["recv_bitmap"])

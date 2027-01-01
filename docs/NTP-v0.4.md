@@ -67,6 +67,8 @@ AEAD nonce = `nonce_iv XOR (0x00000000 || le64(epoch_seq))`. Poly1305 tag is ver
 - `POST /v2/ntp04-verify-unpack` (`{frame_hex}`) → verifies & decrypts `C2S` 76-byte frame.
 - `POST /v2/ntp04-rotate` (`{}`) → advances epoch & zeroizes prior epoch keys.
 
+Counter-state files are MAC-authenticated with HMAC-SHA-256 under a key derived from the active epoch secret (`NTPv0.4-CounterState-MAC-v1`); missing or tampered `mac_hex` fails closed. This detects tampering/corruption but cannot prevent rollback to an older valid state file without an external monotonic anchor.
+
 ## 6. Honest remaining limits
 
 1. **Unauthenticated if `NEURALESE_PSK_HEX` is unset (`auth_mode = 0x00`).** Ephemeral X25519 alone gives passive forward secrecy, NOT protection against an active MITM.
