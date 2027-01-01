@@ -55,6 +55,12 @@ impl PqHybridServerPrekey {
     }
 }
 
+impl Drop for PqHybridServerPrekey {
+    fn drop(&mut self) {
+        zeroize_bytes(&mut self.mlkem_seed);
+    }
+}
+
 impl std::fmt::Debug for PqHybridServerPrekey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PqHybridServerPrekey")
@@ -186,10 +192,11 @@ pub fn server_accept_hybrid_offer(
     if offer.mlkem_ct.len() != PQ_MLKEM768_CT_BYTES {
         return Err(format!("PQ ML-KEM ciphertext length {} != {PQ_MLKEM768_CT_BYTES}", offer.mlkem_ct.len()));
     }
-    let server_priv = os_random_32()?;
+    let mut server_priv = os_random_32()?;
     let s_pub = x25519_public_key(&server_priv);
     let s_nonce = os_random_32()?;
     let mut dh_shared = x25519_diffie_hellman(&server_priv, &offer.c_pub)?;
+    zeroize_bytes(&mut server_priv);
     let mut seed_arr = Seed::default();
     seed_arr.copy_from_slice(&prekey.mlkem_seed);
     let dk = DecapsulationKey::from_seed(seed_arr);
