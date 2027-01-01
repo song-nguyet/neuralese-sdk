@@ -70,7 +70,7 @@ AEAD nonce = `nonce_iv XOR (0x00000000 || le64(epoch_seq))`. Poly1305 tag is ver
 ## 6. Honest remaining limits
 
 1. **Unauthenticated if `NEURALESE_PSK_HEX` is unset (`auth_mode = 0x00`).** Ephemeral X25519 alone gives passive forward secrecy, NOT protection against an active MITM.
-2. **Not post-quantum.** X25519 is vulnerable to a future cryptographically relevant quantum computer; hybrid `ML-KEM-768 + X25519` is future work.
+2. **Not post-quantum.** v0.4 frames still use X25519 only. An opt-in research hybrid handshake helper (`X25519 + ML-KEM-768`) is documented in [`NTP-PQ-Hybrid.md`](./NTP-PQ-Hybrid.md); it is not part of the v0.4 wire format.
 3. **Header metadata remains cleartext.** `session_id`, `epoch_seq`, `basis_id`, `phase_commit`, flags and `witness` are visible on the wire.
 4. **Author-written zero-dependency cryptography; not audited.** Do not use for production security — prefer audited libraries (`x25519-dalek` + `chacha20poly1305`, or Python `cryptography`). External third-party implementations of v0.4: **0**.
 5. **`witness` is a sender claim, not remote attestation.** The fixed compatibility bits claim 10 layers, CHSH `1.4142`, and 729 Heyting triples. AEAD authenticates the claim but does not prove the sender executed those layers. The API exposes this as `claimed_10layer_mask`; do not treat it as an independently verified certificate.

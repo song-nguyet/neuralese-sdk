@@ -329,6 +329,82 @@ fn derive_session_material(
     (tr, ep0)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn derive_hybrid_session(
+    role: Role,
+    dh_shared: &[u8; 32],
+    mlkem_shared: &[u8; 32],
+    psk: &[u8],
+    basis_id: u64,
+    c_pub: &[u8; 32],
+    s_pub: &[u8; 32],
+    c_nonce: &[u8; 32],
+    s_nonce: &[u8; 32],
+    mlkem_ek: &[u8],
+    mlkem_ct: &[u8],
+) -> (Ntp04Session, HandshakeTranscript) {
+    let auth_mode = if psk.is_empty() { 0x00 } else { 0x01 };
+    let mut th_input = Vec::with_capacity(64 + mlkem_ek.len() + mlkem_ct.len());
+    th_input.extend_from_slice(b"NTPv0.5-PQ-Hybrid-Handshake-v1");
+    th_input.extend_from_slice(&basis_id.to_le_bytes());
+    th_input.extend_from_slice(c_pub);
+    th_input.extend_from_slice(s_pub);
+    th_input.extend_from_slice(c_nonce);
+    th_input.extend_from_slice(s_nonce);
+    th_input.push(auth_mode);
+    th_input.extend_from_slice(&(mlkem_ek.len() as u32).to_le_bytes());
+    th_input.extend_from_slice(mlkem_ek);
+    th_input.extend_from_slice(&(mlkem_ct.len() as u32).to_le_bytes());
+    th_input.extend_from_slice(mlkem_ct);
+    let th = sha256(&th_input);
+
+    let mut ikm = Vec::with_capacity(64 + psk.len());
+    ikm.extend_from_slice(dh_shared);
+    ikm.extend_from_slice(mlkem_shared);
+    ikm.extend_from_slice(psk);
+    let master = hkdf_extract_sha256(&th, &ikm);
+    zeroize_bytes(&mut ikm);
+
+    let sid_b = hkdf_expand_sha256(&master, b"NTPv0.5-PQ-SessionID", 2);
+    let session_id = u16::from_le_bytes([sid_b[0], sid_b[1]]);
+    let ck_c = hkdf_expand_sha256(&master, b"NTPv0.5-PQ-Confirm-C2S", 32);
+    let ck_s = hkdf_expand_sha256(&master, b"NTPv0.5-PQ-Confirm-S2C", 32);
+    let c_confirm = hmac_sha256(&ck_c, &th);
+    let s_confirm = hmac_sha256(&ck_s, &th);
+    let ep0_v = hkdf_expand_sha256(&master, b"NTPv0.5-PQ-Epoch-0", 32);
+    let mut ep0 = [0u8; 32];
+    ep0.copy_from_slice(&ep0_v);
+    let (s_dir, r_dir) = match role {
+        Role::Client => (Direction::C2S, Direction::S2C),
+        Role::Server => (Direction::S2C, Direction::C2S),
+    };
+    let sess = Ntp04Session {
+        role,
+        session_id,
+        basis_id,
+        auth_mode,
+        epoch: 0,
+        send_seq: 0,
+        recv_window: Ntp02ReplayWindow::new(),
+        send_keys: DirKeys::derive(&ep0, s_dir),
+        recv_keys: DirKeys::derive(&ep0, r_dir),
+        epoch_secret: ep0,
+    };
+    let tr = HandshakeTranscript {
+        basis_id,
+        c_pub: *c_pub,
+        s_pub: *s_pub,
+        c_nonce: *c_nonce,
+        s_nonce: *s_nonce,
+        auth_mode,
+        transcript_hash: th,
+        session_id,
+        s_confirm,
+        c_confirm,
+    };
+    (sess, tr)
+}
+
 impl Ntp04Session {
     /// Deterministic/explicit-key handshake constructor (fails closed on empty PSK / `auth_mode=0x00`).
     pub fn from_handshake(
