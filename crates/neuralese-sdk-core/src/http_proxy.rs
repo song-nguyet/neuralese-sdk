@@ -87,6 +87,7 @@ pub struct ProxyConfig {
     pub audit_log_path: Option<PathBuf>,
     pub embed_fail_closed: bool,
     pub pq_required: bool,
+    pub pq_prekey_state_path: Option<PathBuf>,
 }
 
 impl Default for ProxyConfig {
@@ -103,6 +104,7 @@ impl Default for ProxyConfig {
             audit_log_path: None,
             embed_fail_closed: false,
             pq_required: false,
+            pq_prekey_state_path: None,
         }
     }
 }
@@ -205,6 +207,11 @@ impl ProxyConfig {
             std::env::var("NEURALESE_EMBED_ALLOW_FALLBACK").ok().as_deref(),
         );
         let pq_required = parse_env_flag("NEURALESE_PQ_REQUIRED");
+        let pq_prekey_state_path = std::env::var("NEURALESE_PQ_PREKEY_STATE_PATH")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
         Ok(Self {
             allowed_origins,
             proxy_token,
@@ -217,6 +224,7 @@ impl ProxyConfig {
             audit_log_path,
             embed_fail_closed,
             pq_required,
+            pq_prekey_state_path,
         })
     }
 
@@ -254,6 +262,11 @@ impl ProxyConfig {
                 std::env::var("NEURALESE_EMBED_ALLOW_FALLBACK").ok().as_deref(),
             );
             let pq_required = parse_env_flag("NEURALESE_PQ_REQUIRED");
+            let pq_prekey_state_path = std::env::var("NEURALESE_PQ_PREKEY_STATE_PATH")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
             Self {
                 allowed_origins,
                 proxy_token,
@@ -266,6 +279,7 @@ impl ProxyConfig {
                 audit_log_path: None,
                 embed_fail_closed,
                 pq_required,
+                pq_prekey_state_path,
             }
         })
     }
@@ -405,6 +419,7 @@ pub struct ProxyState {
     counter_state_path: Option<PathBuf>,
     audit_log_path: Option<PathBuf>,
     pq_prekey: Mutex<PqHybridPrekeyManager>,
+    pq_prekey_state_path: Option<PathBuf>,
 }
 
 impl Default for ProxyState {
@@ -742,6 +757,40 @@ fn load_audit_state_from_path(path: &Path, redact_cfg: &ProxyConfig) -> Result<F
     Ok(state)
 }
 
+fn persist_pq_prekey_state(path: Option<&Path>, mgr: &PqHybridPrekeyManager) -> Result<(), String> {
+    if let Some(p) = path {
+        let mut bytes = mgr.to_persisted_bytes()?;
+        let res = atomic_write_private_file(p, &bytes);
+        zeroize_bytes(&mut bytes);
+        res
+    } else {
+        Ok(())
+    }
+}
+
+fn load_or_new_pq_prekey_manager(
+    path: Option<&Path>,
+    now_unix: u64,
+) -> Result<PqHybridPrekeyManager, String> {
+    match path {
+        Some(p) if p.exists() => {
+            let bytes = fs::read(p).map_err(|e| format!("read PQ prekey state failed: {e}"))?;
+            let mut mgr = PqHybridPrekeyManager::from_persisted_bytes(&bytes)
+                .map_err(|e| format!("PQ prekey state invalid: {e}"))?;
+            if mgr.ensure_fresh(now_unix)? {
+                persist_pq_prekey_state(Some(p), &mgr)?;
+            }
+            Ok(mgr)
+        }
+        Some(p) => {
+            let mgr = PqHybridPrekeyManager::new(PQ_PREKEY_DEFAULT_TTL_SECS, now_unix)?;
+            persist_pq_prekey_state(Some(p), &mgr)?;
+            Ok(mgr)
+        }
+        None => PqHybridPrekeyManager::new(PQ_PREKEY_DEFAULT_TTL_SECS, now_unix),
+    }
+}
+
 impl ProxyState {
     pub fn new(counter_state_path: Option<PathBuf>) -> Self {
         Self {
@@ -759,6 +808,7 @@ impl ProxyState {
                 )
                 .expect("OS RNG unavailable for NTP PQ prekey generation"),
             ),
+            pq_prekey_state_path: None,
         }
     }
 
@@ -793,6 +843,9 @@ impl ProxyState {
             Some(path) => load_audit_state_from_path(path, redact_cfg)?,
             None => FirewallAuditState::default(),
         };
+        let now_secs = (now_unix_ms() / 1000) as u64;
+        let pq_prekey = load_or_new_pq_prekey_manager(redact_cfg.pq_prekey_state_path.as_deref(), now_secs)
+            .map_err(|e| format!("PQ prekey initialization failed: {e}"))?;
         Ok(Self {
             halted: AtomicBool::new(false),
             halt_info: Mutex::new(None),
@@ -801,13 +854,8 @@ impl ProxyState {
             audit: Mutex::new(audit),
             counter_state_path,
             audit_log_path: validated_audit_path,
-            pq_prekey: Mutex::new(
-                PqHybridPrekeyManager::new(
-                    PQ_PREKEY_DEFAULT_TTL_SECS,
-                    (now_unix_ms() / 1000) as u64,
-                )
-                .map_err(|e| format!("PQ prekey generation failed: {e}"))?,
-            ),
+            pq_prekey: Mutex::new(pq_prekey),
+            pq_prekey_state_path: redact_cfg.pq_prekey_state_path.clone(),
         })
     }
 
@@ -3194,14 +3242,28 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         let now = (now_unix_ms() / 1000) as u64;
         let (bundle, bundle_bytes) = match state.pq_prekey.lock() {
             Ok(mut mgr) => {
-                if let Err(e) = mgr.ensure_fresh(now) {
-                    return http_json_response_ext(
-                        "500 Internal Server Error",
-                        "NTP-PQ-Prekey-Failed",
-                        &format!("{{\"prekey_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
-                        allowed_origin,
-                        "",
-                    );
+                let rotated = match mgr.ensure_fresh(now) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return http_json_response_ext(
+                            "500 Internal Server Error",
+                            "NTP-PQ-Prekey-Failed",
+                            &format!("{{\"prekey_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                            allowed_origin,
+                            "",
+                        );
+                    }
+                };
+                if rotated {
+                    if let Err(e) = persist_pq_prekey_state(state.pq_prekey_state_path.as_deref(), &mgr) {
+                        return http_json_response_ext(
+                            "500 Internal Server Error",
+                            "NTP-PQ-Prekey-Failed",
+                            &format!("{{\"prekey_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                            allowed_origin,
+                            "",
+                        );
+                    }
                 }
                 let bundle = mgr.active_bundle().clone();
                 match bundle.to_bytes() {
@@ -3300,8 +3362,16 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         let now = (now_unix_ms() / 1000) as u64;
         let (sess, reply, tr) = match state.pq_prekey.lock() {
             Ok(mut mgr) => {
-                if let Err(e) = mgr.ensure_fresh(now) {
-                    return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Handshake-Rejected", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                let rotated = match mgr.ensure_fresh(now) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Handshake-Rejected", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                    }
+                };
+                if rotated {
+                    if let Err(e) = persist_pq_prekey_state(state.pq_prekey_state_path.as_deref(), &mgr) {
+                        return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Handshake-Rejected", &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                    }
                 }
                 let active_id = mgr.active_bundle().prekey_id;
                 if prekey_id != active_id {
@@ -3361,6 +3431,9 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 if let Err(e) = mgr.rotate(now) {
                     return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Rotate-Failed", &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
                 }
+                if let Err(e) = persist_pq_prekey_state(state.pq_prekey_state_path.as_deref(), &mgr) {
+                    return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Rotate-Failed", &format!("{{\"rotated\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                }
                 let bundle = mgr.active_bundle().clone();
                 match bundle.to_bytes() {
                     Ok(bytes) => (bundle, bytes),
@@ -3418,6 +3491,9 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                         return http_json_response_ext("400 Bad Request", "NTP-PQ-Revoke-Rejected", &format!("{{\"revoked\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
                     }
                 };
+                if let Err(e) = persist_pq_prekey_state(state.pq_prekey_state_path.as_deref(), &mgr) {
+                    return http_json_response_ext("500 Internal Server Error", "NTP-PQ-Revoke-Failed", &format!("{{\"revoked\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+                }
                 let bundle = mgr.active_bundle().clone();
                 match bundle.to_bytes() {
                     Ok(bytes) => (revoked_id, bundle, bytes),
@@ -7699,6 +7775,121 @@ mod tests {
             &st_opt,
         );
         assert!(bad_bool.starts_with("HTTP/1.1 400 Bad Request"), "{bad_bool}");
+    }
+
+
+    #[test]
+    fn test_pq_prekey_state_persists_across_restart_and_fails_closed() {
+        let dir = std::env::temp_dir().join(format!(
+            "ntp_pq_prekey_state_test_{}_{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pq_prekey.state");
+        let cfg = ProxyConfig {
+            pq_prekey_state_path: Some(path.clone()),
+            ..auth_config("tok-pq-persist")
+        };
+
+        let st1 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        assert!(path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "prekey state must be private");
+        }
+        let p1 = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-persist\r\n\r\n{}",
+            &cfg,
+            &st1,
+        );
+        assert!(p1.starts_with("HTTP/1.1 200 OK"), "{p1}");
+        let (bundle1, pin) = pq_prekey_bundle_from_resp(&p1);
+        assert_eq!(bundle1.prekey_id, 1);
+
+        // Restart with same state path: identical signed bundle and pin.
+        let st2 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        let p2 = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-persist\r\n\r\n{}",
+            &cfg,
+            &st2,
+        );
+        let (bundle2, pin2) = pq_prekey_bundle_from_resp(&p2);
+        assert_eq!(bundle2, bundle1);
+        assert_eq!(pin2, pin);
+
+        // Rotation is persisted immediately and survives another restart.
+        let rot = handle_http_request_with_state(
+            "POST /v2/ntp-pq-rotate HTTP/1.1\r\nAuthorization: Bearer tok-pq-persist\r\n\r\n{}",
+            &cfg,
+            &st1,
+        );
+        assert!(rot.starts_with("HTTP/1.1 200 OK"), "{rot}");
+        let (bundle_rot, pin_rot) = pq_prekey_bundle_from_resp(&rot);
+        assert_eq!(bundle_rot.prekey_id, 2);
+        assert_eq!(pin_rot, pin);
+        let st3 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        let p3 = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-persist\r\n\r\n{}",
+            &cfg,
+            &st3,
+        );
+        let (bundle3, _) = pq_prekey_bundle_from_resp(&p3);
+        assert_eq!(bundle3, bundle_rot);
+        // A restarted server accepts a handshake for the persisted prekey and pin.
+        let now = (now_unix_ms() / 1000) as u64;
+        let (body, _state) = pq_handshake_body(&bundle3, now, pin, [0x41u8; 32], [0x42u8; 32]);
+        let hs = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-persist\r\nX-Neuralese-Session-Id: sess-persist\r\n\r\n{body}"
+            ),
+            &cfg,
+            &st3,
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+
+        // Corrupted or truncated state fails closed at startup.
+        let raw = fs::read(&path).unwrap();
+        assert_eq!(raw.len(), crate::pq_hybrid::PQ_PREKEY_STATE_BYTES);
+        let mut bad = raw.clone();
+        bad[10] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        let err = ProxyState::load_or_new_with_redact(None, None, &cfg)
+            .err()
+            .expect("corrupted prekey state must fail closed");
+        assert!(err.contains("checksum") || err.contains("invalid"), "{err}");
+        fs::write(&path, &raw[..10]).unwrap();
+        assert!(ProxyState::load_or_new_with_redact(None, None, &cfg).is_err());
+
+        // Expired persisted state auto-rotates on load and rewrites the rotated state.
+        let old_mgr = crate::pq_hybrid::PqHybridPrekeyManager::new_with_signer_seed(&[0x44u8; 32], 1, 1).unwrap();
+        let old_bundle = old_mgr.active_bundle().clone();
+        let old_pin = old_mgr.signing_key_fingerprint();
+        fs::write(&path, old_mgr.to_persisted_bytes().unwrap()).unwrap();
+        let st4 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        let p4 = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-persist\r\n\r\n{}",
+            &cfg,
+            &st4,
+        );
+        let (bundle4, pin4) = pq_prekey_bundle_from_resp(&p4);
+        assert_eq!(pin4, old_pin);
+        assert_eq!(bundle4.prekey_id, 2);
+        assert_ne!(bundle4, old_bundle);
+        bundle4.verify_at(now, Some(pin4)).unwrap();
+        let st5 = ProxyState::load_or_new_with_redact(None, None, &cfg).unwrap();
+        let p5 = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-persist\r\n\r\n{}",
+            &cfg,
+            &st5,
+        );
+        let (bundle5, _) = pq_prekey_bundle_from_resp(&p5);
+        assert_eq!(bundle5, bundle4);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
 }

@@ -290,6 +290,18 @@ pub const PQ_PREKEY_BUNDLE_BYTES: usize = 1
     + PQ_MLDSA65_SIG_BYTES;
 pub const PQ_PREKEY_DEFAULT_TTL_SECS: u64 = 3600;
 pub const PQ_PREKEY_MAX_TTL_SECS: u64 = 7 * 24 * 3600;
+pub const PQ_PREKEY_STATE_MAGIC: &[u8; 4] = b"NQP1";
+pub const PQ_PREKEY_STATE_VERSION: u8 = 1;
+pub const PQ_PREKEY_STATE_BYTES: usize = 4
+    + 1
+    + PQ_MLDSA65_SEED_BYTES
+    + PQ_MLKEM768_SEED_BYTES
+    + 8
+    + 8
+    + 8
+    + 8
+    + 8
+    + 32;
 
 fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
@@ -606,6 +618,19 @@ pub struct PqHybridPrekeyManager {
     ttl_secs: u64,
 }
 
+impl std::fmt::Debug for PqHybridPrekeyManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PqHybridPrekeyManager")
+            .field("prekey_id", &self.bundle.prekey_id)
+            .field("next_prekey_id", &self.next_prekey_id)
+            .field("ttl_secs", &self.ttl_secs)
+            .field("issued_unix", &self.bundle.issued_unix)
+            .field("expires_unix", &self.bundle.expires_unix)
+            .field("signing_key_fingerprint", &hex_encode_local(&self.signer.fingerprint()))
+            .finish_non_exhaustive()
+    }
+}
+
 impl PqHybridPrekeyManager {
     /// Create a manager with a fresh signing identity and prekey ID 1.
     pub fn new(ttl_secs: u64, now_unix: u64) -> Result<Self, String> {
@@ -734,6 +759,107 @@ impl PqHybridPrekeyManager {
             ));
         }
         server_accept_hybrid_offer(&self.prekey, offer, basis_descriptor, psk)
+    }
+
+    /// Serialize the long-lived signer seed, active ML-KEM prekey seed, IDs, and
+    /// validity metadata into a fixed-size binary state blob with a SHA-256 checksum.
+    ///
+    /// The blob contains secret keys; callers must store it with private (`0o600`)
+    /// permissions and zeroize temporary buffers after writing.
+    pub fn to_persisted_bytes(&self) -> Result<Vec<u8>, String> {
+        self.bundle.validate_lengths()?;
+        let mut out = Vec::with_capacity(PQ_PREKEY_STATE_BYTES);
+        out.extend_from_slice(PQ_PREKEY_STATE_MAGIC);
+        out.push(PQ_PREKEY_STATE_VERSION);
+        out.extend_from_slice(&self.signer.seed);
+        out.extend_from_slice(&self.prekey.mlkem_seed);
+        out.extend_from_slice(&self.bundle.prekey_id.to_le_bytes());
+        out.extend_from_slice(&self.next_prekey_id.to_le_bytes());
+        out.extend_from_slice(&self.bundle.issued_unix.to_le_bytes());
+        out.extend_from_slice(&self.bundle.expires_unix.to_le_bytes());
+        out.extend_from_slice(&self.ttl_secs.to_le_bytes());
+        if out.len() + 32 != PQ_PREKEY_STATE_BYTES {
+            return Err("internal prekey state length mismatch".to_string());
+        }
+        let checksum = sha256(&out);
+        out.extend_from_slice(&checksum);
+        Ok(out)
+    }
+
+    /// Strictly decode and validate a persisted prekey state blob (exact length,
+    /// magic/version, SHA-256 checksum, TTL/validity invariants, and a fresh
+    /// ML-DSA signature reconstructed from the stored seeds).
+    ///
+    /// Expiry is time-dependent; callers should invoke `ensure_fresh(now)` after load.
+    pub fn from_persisted_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() != PQ_PREKEY_STATE_BYTES {
+            return Err(format!(
+                "prekey state length {} != {PQ_PREKEY_STATE_BYTES}",
+                bytes.len()
+            ));
+        }
+        let body_len = PQ_PREKEY_STATE_BYTES - 32;
+        let expected = sha256(&bytes[..body_len]);
+        if !ct_eq_32(&expected, &bytes[body_len..].try_into().unwrap()) {
+            return Err("prekey state checksum mismatch".to_string());
+        }
+        let mut off = 0usize;
+        if &bytes[off..off + 4] != PQ_PREKEY_STATE_MAGIC {
+            return Err("invalid prekey state magic".to_string());
+        }
+        off += 4;
+        let version = bytes[off];
+        off += 1;
+        if version != PQ_PREKEY_STATE_VERSION {
+            return Err(format!("unsupported prekey state version {version}"));
+        }
+        let mut signer_seed = [0u8; PQ_MLDSA65_SEED_BYTES];
+        signer_seed.copy_from_slice(&bytes[off..off + PQ_MLDSA65_SEED_BYTES]);
+        off += PQ_MLDSA65_SEED_BYTES;
+        let mut mlkem_seed = [0u8; PQ_MLKEM768_SEED_BYTES];
+        mlkem_seed.copy_from_slice(&bytes[off..off + PQ_MLKEM768_SEED_BYTES]);
+        off += PQ_MLKEM768_SEED_BYTES;
+        let take_u64 = |off: &mut usize| -> u64 {
+            let v = u64::from_le_bytes(bytes[*off..*off + 8].try_into().unwrap());
+            *off += 8;
+            v
+        };
+        let prekey_id = take_u64(&mut off);
+        let next_prekey_id = take_u64(&mut off);
+        let issued_unix = take_u64(&mut off);
+        let expires_unix = take_u64(&mut off);
+        let ttl_secs = take_u64(&mut off);
+        if off != body_len {
+            return Err("prekey state decode did not consume all bytes".to_string());
+        }
+        if ttl_secs == 0 || ttl_secs > PQ_PREKEY_MAX_TTL_SECS {
+            return Err(format!(
+                "prekey state TTL {ttl_secs} must be in 1..={PQ_PREKEY_MAX_TTL_SECS} seconds"
+            ));
+        }
+        if expires_unix <= issued_unix || expires_unix - issued_unix != ttl_secs {
+            return Err("prekey state validity window does not match TTL".to_string());
+        }
+        let expected_next = prekey_id
+            .checked_add(1)
+            .ok_or_else(|| "prekey state prekey_id exhausted".to_string())?;
+        if next_prekey_id != expected_next {
+            return Err("prekey state next_prekey_id mismatch".to_string());
+        }
+        let signer = PqHybridPrekeySigner::from_seed(&signer_seed)?;
+        let prekey = PqHybridServerPrekey::from_seed(&mlkem_seed)?;
+        let bundle = signer.sign_prekey(&prekey, prekey_id, issued_unix, expires_unix)?;
+        bundle.verify_signature()?;
+        // Clear local seed copies after constructing the manager-owned keys.
+        zeroize_bytes(&mut signer_seed);
+        zeroize_bytes(&mut mlkem_seed);
+        Ok(Self {
+            signer,
+            prekey,
+            bundle,
+            next_prekey_id,
+            ttl_secs,
+        })
     }
 
     #[cfg(test)]
@@ -981,6 +1107,49 @@ mod tests {
         let thought: Vec<f64> = (0..64).map(|i| (i as f64 * 0.19).sin()).collect();
         let frame = cli3.pack_frame(&thought).unwrap();
         srv3.verify_and_unpack(&frame).unwrap();
+    }
+
+
+    #[test]
+    fn persisted_prekey_state_roundtrips_rotates_and_rejects_tamper() {
+        let mut mgr =
+            PqHybridPrekeyManager::new_with_signer_seed(&[0x88u8; 32], 100, 1000).unwrap();
+        let bytes = mgr.to_persisted_bytes().unwrap();
+        assert_eq!(bytes.len(), PQ_PREKEY_STATE_BYTES);
+        let mut loaded = PqHybridPrekeyManager::from_persisted_bytes(&bytes).unwrap();
+        assert_eq!(loaded.active_bundle(), mgr.active_bundle());
+        assert_eq!(loaded.signing_key_fingerprint(), mgr.signing_key_fingerprint());
+        assert_eq!(loaded.ttl_secs(), 100);
+        assert_eq!(loaded.active_prekey().mlkem_public_bytes(), mgr.active_prekey().mlkem_public_bytes());
+
+        mgr.rotate(1100).unwrap();
+        let bytes2 = mgr.to_persisted_bytes().unwrap();
+        let loaded2 = PqHybridPrekeyManager::from_persisted_bytes(&bytes2).unwrap();
+        assert_eq!(loaded2.active_bundle().prekey_id, 2);
+        assert_eq!(loaded2.active_bundle(), mgr.active_bundle());
+        assert_eq!(loaded2.signing_key_fingerprint(), mgr.signing_key_fingerprint());
+
+        // Expiry is enforced after load via ensure_fresh + re-persist.
+        assert!(!loaded2.is_expired(1199));
+        assert!(loaded2.is_expired(1200));
+        assert!(loaded.ensure_fresh(1500).unwrap());
+        assert_eq!(loaded.active_bundle().prekey_id, 2);
+        assert!(!loaded.is_expired(1500));
+
+        // Any corruption/truncation/trailing byte is rejected by checksum/length validation.
+        for i in [0usize, 5, 40, 100, PQ_PREKEY_STATE_BYTES - 1] {
+            let mut bad = bytes.clone();
+            bad[i] ^= 1;
+            let err = PqHybridPrekeyManager::from_persisted_bytes(&bad).unwrap_err();
+            assert!(
+                err.contains("checksum") || err.contains("magic") || err.contains("version"),
+                "byte {i}: {err}"
+            );
+        }
+        assert!(PqHybridPrekeyManager::from_persisted_bytes(&bytes[..PQ_PREKEY_STATE_BYTES - 1]).is_err());
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(PqHybridPrekeyManager::from_persisted_bytes(&trailing).is_err());
     }
 
 }
