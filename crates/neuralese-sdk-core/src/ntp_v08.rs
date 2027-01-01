@@ -353,4 +353,28 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn v08_frame_mutation_fuzz_rejects_without_replay_mutation() {
+        let (mut cli, mut srv) = pair();
+        let vector = vector();
+        let frame = cli.pack_v08(&vector).expect("pack v0.8");
+        let mut state: u64 = 0x9e3779b97f4a7c15;
+        for case in 0..64usize {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let bit = ((state >> 32) as usize) % (frame.len() * 8);
+            let byte_idx = bit / 8;
+            let bit_idx = bit % 8;
+            let mut mutated = frame.clone();
+            mutated[byte_idx] ^= 1u8 << bit_idx;
+            assert!(srv.verify_v08(&mutated).is_err(), "mutation {case} at byte {byte_idx} accepted");
+        }
+        // None of the rejected mutations advanced the replay window; the original frame still works once.
+        assert_eq!(srv.recv_window.highest_seq, 0);
+        assert!(!srv.recv_window.initialized);
+        srv.verify_v08(&frame).expect("original frame must verify once");
+        assert_eq!(srv.recv_window.highest_seq, 1);
+        assert!(srv.recv_window.initialized);
+    }
+
 }
