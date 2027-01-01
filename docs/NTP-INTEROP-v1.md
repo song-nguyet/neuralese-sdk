@@ -88,8 +88,9 @@ above and be passed to `neuralese_sdk.ntp_interop.run_conformance(corpus, target
 handshake, directional AEAD, epoch rotation, replay windows, and counter-state reload) and the
 deterministic v0.5 canonical/Poseidon2-commitment/frame-header/AEAD paths in JavaScript, using
 Node.js built-in `crypto` (OpenSSL) plus pure-JS RFC 8439 Poly1305/ChaCha20-HKDF pieces. They share
-no code with the Rust or Python implementations and pass all 92 v0.1–v0.4 vectors plus all 17 v0.5
-vectors and the v0.5 proof-vector commitment checks:
+no code with the Rust or Python implementations and pass all 92 v0.1–v0.4 vectors, all 17 v0.5
+vectors, the v0.5 proof-vector commitment checks, and 5 v0.6 deterministic checks (SSPJ mask
+constants vs sanitizer, pinned commitment conformance vector, header accept/version/flags reject):
 
 ```bash
 node scripts/run_node_ntp_independent.js
