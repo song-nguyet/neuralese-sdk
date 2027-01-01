@@ -54,7 +54,8 @@ use crate::ntp_v05::{
     NTP05_TRAILER_LEN,
 };
 use crate::pq_hybrid::{
-    PqHybridClientOffer, PqHybridPrekeyManager, PQ_PREKEY_DEFAULT_TTL_SECS,
+    PqHybridClientOffer, PqHybridPrekeyManager, PQ_CLIENT_OFFER_BYTES,
+    PQ_PREKEY_BUNDLE_BYTES, PQ_PREKEY_DEFAULT_TTL_SECS, PQ_SERVER_REPLY_BYTES,
 };
 use crate::x25519::zeroize_bytes;
 
@@ -85,6 +86,7 @@ pub struct ProxyConfig {
     pub counter_state_path: Option<PathBuf>,
     pub audit_log_path: Option<PathBuf>,
     pub embed_fail_closed: bool,
+    pub pq_required: bool,
 }
 
 impl Default for ProxyConfig {
@@ -100,6 +102,7 @@ impl Default for ProxyConfig {
             counter_state_path: None,
             audit_log_path: None,
             embed_fail_closed: false,
+            pq_required: false,
         }
     }
 }
@@ -140,6 +143,15 @@ fn parse_audit_log_path_env() -> Result<Option<PathBuf>, String> {
         .to_str()
         .ok_or_else(|| "NEURALESE_AUDIT_LOG_PATH must be valid UTF-8".to_string())?;
     validate_audit_log_path_str(raw).map(Some)
+}
+
+fn parse_env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| {
+            let t = v.trim();
+            t == "1" || t.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false)
 }
 
 fn parse_embed_fail_closed(fail_closed: Option<&str>, allow_fallback: Option<&str>) -> bool {
@@ -192,6 +204,7 @@ impl ProxyConfig {
             std::env::var("NEURALESE_EMBED_FAIL_CLOSED").ok().as_deref(),
             std::env::var("NEURALESE_EMBED_ALLOW_FALLBACK").ok().as_deref(),
         );
+        let pq_required = parse_env_flag("NEURALESE_PQ_REQUIRED");
         Ok(Self {
             allowed_origins,
             proxy_token,
@@ -203,6 +216,7 @@ impl ProxyConfig {
             counter_state_path,
             audit_log_path,
             embed_fail_closed,
+            pq_required,
         })
     }
 
@@ -239,6 +253,7 @@ impl ProxyConfig {
                 std::env::var("NEURALESE_EMBED_FAIL_CLOSED").ok().as_deref(),
                 std::env::var("NEURALESE_EMBED_ALLOW_FALLBACK").ok().as_deref(),
             );
+            let pq_required = parse_env_flag("NEURALESE_PQ_REQUIRED");
             Self {
                 allowed_origins,
                 proxy_token,
@@ -250,6 +265,7 @@ impl ProxyConfig {
                 counter_state_path,
                 audit_log_path: None,
                 embed_fail_closed,
+                pq_required,
             }
         })
     }
@@ -1411,6 +1427,7 @@ fn is_operational_route(method: &str, route_path: &str) -> bool {
                 | "/v2/ntp04-pack"
                 | "/v2/ntp04-verify-unpack"
                 | "/v2/ntp04-rotate"
+                | "/v2/ntp-capabilities"
                 | "/v2/ntp-pq-prekey"
                 | "/v2/ntp-pq-handshake"
                 | "/v2/ntp-pq-rotate"
@@ -1957,6 +1974,14 @@ fn json_opt_str<'a>(obj: &'a HashMap<String, JsonValue>, key: &str) -> Result<Op
     }
 }
 
+fn json_opt_bool(obj: &HashMap<String, JsonValue>, key: &str) -> Result<Option<bool>, String> {
+    match obj.get(key) {
+        None => Ok(None),
+        Some(JsonValue::Bool(b)) => Ok(Some(*b)),
+        Some(_) => Err(format!("field '{key}' must be a boolean")),
+    }
+}
+
 fn parse_strict_u64_lexeme(raw: &str, key: &str) -> Result<u64, String> {
     if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!("field '{key}' must be a non-negative integer"));
@@ -2251,7 +2276,8 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         let halted = state.is_halted();
         let status_label = if halted { "halted" } else { "ok" };
         let json = format!(
-            "{{\"status\":\"{status_label}\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4,v0.5\",\"halted\":{halted}}}"
+            "{{\"status\":\"{status_label}\",\"protocol\":\"NTP/2\",\"ntp_spec\":\"v0.1,v0.2,v0.3,v0.4,v0.5\",\"halted\":{halted},\"pq_required\":{}}}",
+            config.pq_required
         );
         return http_json_response_ext("200 OK", "Active-NTP2-v4.3.0", &json, allowed_origin, "");
     }
@@ -2769,6 +2795,16 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
     }
 
     if method == "POST" && path == "/v2/ntp04-handshake" {
+        if config.pq_required {
+            state.record_audit(config, "/v2/ntp04-handshake", "PQ_DOWNGRADE_REJECTED", 0, 0, 426, elapsed_ms(started_at), "server policy requires hybrid PQ handshake".to_string(), "verify_err");
+            return http_json_response_ext(
+                "426 Upgrade Required",
+                "NTP-PQ-Required",
+                "{\"handshake_ok\":false,\"pq_required\":true,\"error\":\"server policy requires POST /v2/ntp-pq-handshake (X25519+ML-KEM-768 with signed prekey); v0.4 handshake disabled\"}",
+                allowed_origin,
+                "",
+            );
+        }
         let obj = match parse_json_object(body) {
             Ok(o) => o,
             Err(e) => {
@@ -2781,6 +2817,28 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                 );
             }
         };
+        match json_opt_bool(&obj, "require_pq") {
+            Ok(Some(true)) => {
+                state.record_audit(config, "/v2/ntp04-handshake", "PQ_DOWNGRADE_REJECTED", 0, 0, 426, elapsed_ms(started_at), "client require_pq=true sent to v0.4 handshake".to_string(), "verify_err");
+                return http_json_response_ext(
+                    "426 Upgrade Required",
+                    "NTP-PQ-Required",
+                    "{\"handshake_ok\":false,\"pq_required\":true,\"error\":\"client requested require_pq=true; use POST /v2/ntp-pq-handshake\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.4-Bad-Hello",
+                    &format!("{{\"handshake_ok\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        }
         let requested_key = match extract_session_key(&headers, &obj) {
             Ok(k) => k,
             Err(e) => {
@@ -3111,6 +3169,27 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         }
     }
 
+    if method == "POST" && path == "/v2/ntp-capabilities" {
+        let psk_bound = matches!(config.psk_hex.as_deref(), Some(h) if !h.trim().is_empty());
+        let v04_handshake_allowed = !config.pq_required;
+        state.record_audit(
+            config,
+            "/v2/ntp-capabilities",
+            "CAPABILITIES",
+            0,
+            0,
+            200,
+            elapsed_ms(started_at),
+            format!("pq_required={} psk_bound={psk_bound}", config.pq_required),
+            "verify_ok",
+        );
+        let json = format!(
+            "{{\"protocol\":\"NTP-frame-v0.5\",\"frame_versions\":[\"0x05\",\"0x06\"],\"handshake_modes\":[\"x25519\",\"x25519+ml-kem-768\"],\"pq_required\":{},\"v04_handshake_allowed\":{v04_handshake_allowed},\"psk_bound\":{psk_bound},\"pq\":{{\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"prekey_signature\":\"ML-DSA-65\",\"prekey_bundle_bytes\":{PQ_PREKEY_BUNDLE_BYTES},\"offer_bytes\":{PQ_CLIENT_OFFER_BYTES},\"reply_bytes\":{PQ_SERVER_REPLY_BYTES}}}}}",
+            config.pq_required
+        );
+        return http_json_response_ext("200 OK", "NTP-Capabilities", &json, allowed_origin, "");
+    }
+
     if method == "POST" && path == "/v2/ntp-pq-prekey" {
         let now = (now_unix_ms() / 1000) as u64;
         let (bundle, bundle_bytes) = match state.pq_prekey.lock() {
@@ -3266,8 +3345,8 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
         }
         state.record_audit(config, "/v2/ntp-pq-handshake", "PQ_HYBRID_AWAITING_C_CONFIRM", 0, 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={} prekey_id={prekey_id} kex=X25519+ML-KEM-768", tr.session_id), "pack");
         let json = format!(
-            "{{\"handshake_ok\":true,\"confirmed\":false,\"c_confirm_required\":true,\"confirm_endpoint\":\"/v2/ntp04-confirm\",\"protocol\":\"NTP-PQ-Hybrid-v1\",\"kex\":\"X25519+ML-KEM-768\",\"prekey_id\":{prekey_id},\"session_key\":\"{}\",\"session_id\":{},\"auth_mode\":\"{auth_label}\",\"basis_id\":\"0x{:016x}\",\"s_pub_hex\":\"{}\",\"s_nonce_hex\":\"{}\",\"s_confirm_hex\":\"{}\",\"transcript_hash_hex\":\"{}\"}}",
-            json_escape(&session_key), tr.session_id, tr.basis_id, hex_encode(&reply.s_pub), hex_encode(&reply.s_nonce), hex_encode(&reply.s_confirm), hex_encode(&tr.transcript_hash)
+            "{{\"handshake_ok\":true,\"confirmed\":false,\"c_confirm_required\":true,\"confirm_endpoint\":\"/v2/ntp04-confirm\",\"protocol\":\"NTP-PQ-Hybrid-v1\",\"protocol_version\":\"NTP-PQ-Hybrid-v1\",\"pq_hybrid\":true,\"pq_required\":{},\"kex\":\"X25519+ML-KEM-768\",\"prekey_signature_algorithm\":\"ML-DSA-65\",\"prekey_id\":{prekey_id},\"session_key\":\"{}\",\"session_id\":{},\"auth_mode\":\"{auth_label}\",\"basis_id\":\"0x{:016x}\",\"s_pub_hex\":\"{}\",\"s_nonce_hex\":\"{}\",\"s_confirm_hex\":\"{}\",\"transcript_hash_hex\":\"{}\"}}",
+            config.pq_required, json_escape(&session_key), tr.session_id, tr.basis_id, hex_encode(&reply.s_pub), hex_encode(&reply.s_nonce), hex_encode(&reply.s_confirm), hex_encode(&tr.transcript_hash)
         );
         return http_json_response_ext("200 OK", "NTP-PQ-Pending-Confirm", &json, allowed_origin, "");
     }
@@ -7512,6 +7591,114 @@ mod tests {
             &st,
         );
         assert!(hs4.starts_with("HTTP/1.1 200 OK"), "{hs4}");
+    }
+
+
+    #[test]
+    fn test_pq_required_policy_and_capabilities_block_downgrade() {
+        let cfg = ProxyConfig { pq_required: true, ..auth_config("tok-pq-policy") };
+        let st = ProxyState::default();
+
+        let health = handle_http_request_with_state("GET /health HTTP/1.1\r\n\r\n", &cfg, &st);
+        assert!(health.starts_with("HTTP/1.1 200 OK"), "{health}");
+        assert!(health.contains("\"pq_required\":true"), "{health}");
+
+        let unauth_caps = handle_http_request_with_state(
+            "POST /v2/ntp-capabilities HTTP/1.1\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(unauth_caps.starts_with("HTTP/1.1 401 Unauthorized"), "{unauth_caps}");
+
+        let caps = handle_http_request_with_state(
+            "POST /v2/ntp-capabilities HTTP/1.1\r\nAuthorization: Bearer tok-pq-policy\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(caps.starts_with("HTTP/1.1 200 OK"), "{caps}");
+        assert!(caps.contains("\"pq_required\":true"), "{caps}");
+        assert!(caps.contains("\"v04_handshake_allowed\":false"), "{caps}");
+        assert!(caps.contains("\"prekey_signature\":\"ML-DSA-65\""), "{caps}");
+        assert!(caps.contains("\"prekey_bundle_bytes\":6470"), "{caps}");
+        assert!(caps.contains("\"psk_bound\":true"), "{caps}");
+        assert!(caps.contains("\"frame_versions\":[\"0x05\",\"0x06\"]"), "{caps}");
+
+        let zeros64 = "00".repeat(32);
+        let v04_body = format!("{{\"c_pub_hex\":\"{zeros64}\",\"c_nonce_hex\":\"{zeros64}\"}}");
+        let v04 = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-policy\r\nX-Neuralese-Session-Id: sess-downgrade\r\n\r\n{v04_body}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(v04.starts_with("HTTP/1.1 426 Upgrade Required"), "{v04}");
+        assert!(v04.contains("NTP-PQ-Required"), "{v04}");
+        assert!(v04.contains("\"pq_required\":true"), "{v04}");
+        assert!(!st.ntp04_sessions.lock().unwrap().contains_key("sess-downgrade"));
+
+        // Malformed JSON still hits the policy gate before parsing.
+        let v04_malformed = handle_http_request_with_state(
+            "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-policy\r\n\r\nnot-json",
+            &cfg,
+            &st,
+        );
+        assert!(v04_malformed.starts_with("HTTP/1.1 426 Upgrade Required"), "{v04_malformed}");
+
+        // PQ route remains available and reports negotiated policy.
+        let pre = handle_http_request_with_state(
+            "POST /v2/ntp-pq-prekey HTTP/1.1\r\nAuthorization: Bearer tok-pq-policy\r\n\r\n{}",
+            &cfg,
+            &st,
+        );
+        assert!(pre.starts_with("HTTP/1.1 200 OK"), "{pre}");
+        let (bundle, pin) = pq_prekey_bundle_from_resp(&pre);
+        let now = (now_unix_ms() / 1000) as u64;
+        let (body, _state) = pq_handshake_body(&bundle, now, pin, [0x31u8; 32], [0x32u8; 32]);
+        let hs = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp-pq-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-policy\r\nX-Neuralese-Session-Id: sess-pq-policy\r\n\r\n{body}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+        assert!(hs.contains("\"pq_hybrid\":true"), "{hs}");
+        assert!(hs.contains("\"pq_required\":true"), "{hs}");
+        assert!(hs.contains("\"protocol_version\":\"NTP-PQ-Hybrid-v1\""), "{hs}");
+        assert!(hs.contains("\"prekey_signature_algorithm\":\"ML-DSA-65\""), "{hs}");
+
+        // Optional server: a client that requests require_pq=true cannot be downgraded to v0.4.
+        let cfg_opt = auth_config("tok-pq-opt");
+        let st_opt = ProxyState::default();
+        let caps_opt = handle_http_request_with_state(
+            "POST /v2/ntp-capabilities HTTP/1.1\r\nAuthorization: Bearer tok-pq-opt\r\n\r\n{}",
+            &cfg_opt,
+            &st_opt,
+        );
+        assert!(caps_opt.starts_with("HTTP/1.1 200 OK"), "{caps_opt}");
+        assert!(caps_opt.contains("\"pq_required\":false"), "{caps_opt}");
+        assert!(caps_opt.contains("\"v04_handshake_allowed\":true"), "{caps_opt}");
+
+        let req_pq = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-opt\r\nX-Neuralese-Session-Id: sess-client-pq\r\n\r\n{{\"require_pq\":true,\"c_pub_hex\":\"{zeros64}\",\"c_nonce_hex\":\"{zeros64}\"}}"
+            ),
+            &cfg_opt,
+            &st_opt,
+        );
+        assert!(req_pq.starts_with("HTTP/1.1 426 Upgrade Required"), "{req_pq}");
+        assert!(req_pq.contains("NTP-PQ-Required"), "{req_pq}");
+        assert!(!st_opt.ntp04_sessions.lock().unwrap().contains_key("sess-client-pq"));
+
+        let bad_bool = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-pq-opt\r\nX-Neuralese-Session-Id: sess-bad-bool\r\n\r\n{{\"require_pq\":\"yes\",\"c_pub_hex\":\"{zeros64}\",\"c_nonce_hex\":\"{zeros64}\"}}"
+            ),
+            &cfg_opt,
+            &st_opt,
+        );
+        assert!(bad_bool.starts_with("HTTP/1.1 400 Bad Request"), "{bad_bool}");
     }
 
 }
