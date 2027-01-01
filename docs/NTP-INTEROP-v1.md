@@ -88,9 +88,11 @@ PYTHONPATH=python python3 scripts/run_ntp05plus_interop_conformance.py
 PYTHONPATH=python python3 -m unittest tests.test_ntp05plus_interop -v
 ```
 
-The Python runner verifies manifest file/canonical hashes and runs 50 deterministic checks. STARK
-proof verification remains a Rust/Plonky3 backend concern and is covered by Rust tests, not this
-deterministic corpus.
+The Python runner verifies manifest file/canonical hashes and runs 50 deterministic checks. The
+Node.js independent runner also executes this corpus (7 aggregated checks: manifest file hash,
+SSPJ mask, v0.7/v0.8 matrices+hashes, commitment/payloads, frozen headers, deterministic AEAD
+frames). STARK proof verification remains a Rust/Plonky3 backend concern and is covered by Rust
+tests, not this deterministic corpus.
 
 ## Independence and badge rule
 

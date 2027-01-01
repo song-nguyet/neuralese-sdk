@@ -43,6 +43,9 @@ class TestNodeIndependentInterop(unittest.TestCase):
         self.assertEqual(report["v06"]["total"], 9)
         self.assertEqual(report["v06"]["passed"], 9)
         self.assertEqual(report["v06"]["failed"], 0)
+        self.assertEqual(report["v05plus_interop"]["total"], 7)
+        self.assertEqual(report["v05plus_interop"]["passed"], 7)
+        self.assertEqual(report["v05plus_interop"]["failed"], 0)
 
 
 if __name__ == "__main__":

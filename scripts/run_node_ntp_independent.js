@@ -546,6 +546,141 @@ function runV05(corpus) {
   };
 }
 
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function sha256Buf(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function runV05PlusCorpus() {
+  const vdir = path.join(ROOT, 'spec', 'ntp05plus_interop');
+  const vpath = path.join(vdir, 'vectors_v1.json');
+  const mpath = path.join(vdir, 'manifest_v1.json');
+  const manifest = JSON.parse(fs.readFileSync(mpath, 'utf8'));
+  const fileSha = sha256Buf(fs.readFileSync(vpath));
+  const corpus = loadJsonPreservingU64(vpath);
+  const manifestOk = manifest.vectors_file === 'vectors_v1.json'
+    && manifest.vectors_file_sha256 === fileSha;
+  const checks = [];
+  const add = (name, fn) => {
+    try {
+      checks.push({ name, ok: Boolean(fn()) });
+    } catch (error) {
+      checks.push({ name, ok: false, error: error.message });
+    }
+  };
+  add('manifest_hashes', () => manifestOk);
+  add('sspj_mask_words', () => {
+    const san = ntp.sspjSanitizeVector(new Array(64).fill(0), 32, 0.02, 20261216);
+    const derived = san.slice(32).map((v) => {
+      const scaled = v * 2 ** 28;
+      const rounded = scaled >= 0 ? Math.floor(scaled + 0.5) : Math.ceil(scaled - 0.5);
+      return rounded >>> 0;
+    });
+    return derived.length === 32
+      && derived.every((w, i) => w === ntp.NTP06_SSPJ_MASK_WORDS[i] && w === corpus.sspj_mask_words[i]);
+  });
+  add('v07_matrix_and_hash', () => {
+    const matrix = ntp.ntp07ProjectionMatrix();
+    return canonicalJson(matrix) === canonicalJson(corpus.projection.v07_matrix)
+      && sha256Buf(Buffer.from(canonicalJson(matrix), 'utf8')) === corpus.projection.v07_matrix_sha256;
+  });
+  add('v08_matrix_and_hash', () => {
+    const matrix = ntp.ntp08MeraMatrix();
+    return canonicalJson(matrix) === canonicalJson(corpus.projection.v08_mera_matrix)
+      && sha256Buf(Buffer.from(canonicalJson(matrix), 'utf8')) === corpus.projection.v08_mera_matrix_sha256;
+  });
+  const ctxObj = corpus.context;
+  const ctx = {
+    session_id: Number(ctxObj.session_id),
+    basis_id: BigInt(ctxObj.basis_id),
+    epoch: Number(ctxObj.epoch),
+    seq: BigInt(ctxObj.seq),
+  };
+  const vector = corpus.commitment.vector.map(Number);
+  add('commitment_and_payloads', () => {
+    const words = ntp.ntp05CommitmentWords(vector, ctx);
+    const hex = ntp.ntp05CommitmentBytes(vector, ctx).toString('hex');
+    const coordWords = ntp.ntp08CanonicalWords(vector);
+    const p07 = ntp.ntp07PayloadWordsFromWords(coordWords);
+    const p08 = ntp.ntp08PayloadWordsFromWords(coordWords);
+    return canonicalJson(words) === canonicalJson(corpus.commitment.words)
+      && hex === corpus.commitment.hex
+      && canonicalJson(p07) === canonicalJson(corpus.payloads['v0.7'])
+      && canonicalJson(p08) === canonicalJson(corpus.payloads['v0.8']);
+  });
+  let headerOk = true;
+  for (const hv of corpus.headers) {
+    let parsed = null;
+    let accepted = false;
+    try {
+      const frame = Buffer.from(hv.frame_hex, 'hex');
+      if (hv.protocol === 'v0.6') parsed = ntp.parseNtp06Header(frame);
+      else if (hv.protocol === 'v0.7') parsed = ntp.parseNtp07Header(frame);
+      else parsed = ntp.parseNtp08Header(frame);
+      accepted = true;
+    } catch (_) {
+      accepted = false;
+    }
+    const exp = hv.expect;
+    if (accepted !== Boolean(exp.accepted)) headerOk = false;
+    if (accepted && exp.accepted) {
+      if (parsed.version !== exp.version || parsed.flags !== exp.flags
+        || parsed.session_id !== exp.session_id
+        || parsed.basis_id.toString() !== String(exp.basis_id)
+        || parsed.epoch !== exp.epoch || parsed.seq !== exp.seq
+        || canonicalJson(parsed.commitment) !== canonicalJson(exp.commitment)
+        || parsed.proof.toString('hex') !== exp.proof_hex) headerOk = false;
+    }
+  }
+  add('frozen_headers', () => headerOk);
+  let framesOk = true;
+  for (const fv of corpus.aead_frames) {
+    const hs = fv.handshake;
+    const cPriv = Buffer.from(hs.client_priv_hex, 'hex');
+    const sPriv = Buffer.from(hs.server_priv_hex, 'hex');
+    const cNonce = Buffer.from(hs.client_nonce_hex, 'hex');
+    const sNonce = Buffer.from(hs.server_nonce_hex, 'hex');
+    const psk = Buffer.from(hs.psk, 'ascii');
+    const basis = Buffer.from(hs.basis_descriptor, 'ascii');
+    const cli = ntp.Ntp04Session.fromHandshake('client', cPriv, ntp.x25519Public(sPriv), cNonce, sNonce, basis, psk).session;
+    const srv = ntp.Ntp04Session.fromHandshake('server', sPriv, ntp.x25519Public(cPriv), cNonce, sNonce, basis, psk).session;
+    const vec = fv.vector.map(Number);
+    const proof = Buffer.from(hs.proof_hex, 'hex');
+    const exp = fv.expect;
+    let frame; let unp;
+    const cb = (commitment, context, rawProof, payload) => canonicalJson(payload) === canonicalJson(exp.payload);
+    try {
+      if (fv.protocol === 'v0.7') {
+        frame = ntp.packNtp07Frame(cli, vec, proof);
+        unp = ntp.verifyNtp07Frame(srv, frame, cb);
+      } else {
+        frame = ntp.packNtp08Frame(cli, vec, proof);
+        unp = ntp.verifyNtp08Frame(srv, frame, cb);
+      }
+    } catch (_) {
+      framesOk = false;
+      continue;
+    }
+    if (frame.toString('hex') !== exp.frame_hex
+      || canonicalJson(unp.bulk_projection) !== canonicalJson(exp.payload)
+      || canonicalJson(unp.commitment) !== canonicalJson(exp.commitment)
+      || unp.context.session_id !== exp.context.session_id
+      || unp.context.basis_id !== String(exp.context.basis_id)
+      || unp.context.epoch !== exp.context.epoch
+      || unp.context.seq !== exp.context.seq) framesOk = false;
+  }
+  add('frozen_aead_frames', () => framesOk);
+  const failed = checks.filter((c) => !c.ok);
+  return { total: checks.length, passed: checks.length - failed.length, failed: failed.length, checks, failures: failed };
+}
+
 function runV06() {
   const checks = [];
   const add = (name, fn) => {
@@ -697,10 +832,12 @@ function main() {
   const v05Corpus = loadAndVerifyV05();
   const oldReport = runOld(oldCorpus);
   const v05Report = runV05(v05Corpus);
+  const v05PlusReport = runV05PlusCorpus();
   const v06Report = runV06();
   const allPassed = oldReport.failures.length === 0
     && v05Report.failures.length === 0
     && v05Report.proof_vectors.every((v) => v.commitment_matches)
+    && v05PlusReport.failed === 0
     && v06Report.failed === 0;
   const report = {
     schema: 'neuralese.ntp-node-independent.report.v1',
@@ -714,6 +851,7 @@ function main() {
     all_passed: allPassed,
     v01_v04: oldReport,
     v05: v05Report,
+    v05plus_interop: v05PlusReport,
     v06: v06Report,
   };
   process.stdout.write(JSON.stringify(report, null, 2) + '\n');
