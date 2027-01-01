@@ -58,6 +58,7 @@ PyPI publication is prepared but not yet done. The `.github/workflows/publish_py
 | **v0.3** | `0x04` | 76 | RFC 8439 `ChaCha20-Poly1305` AEAD payload encryption (44-byte header as AAD, constant-time tag check), RFC 5869 `HKDF-SHA-256` subkeys salted with `kid \|\| basis_id`, TLS 1.3-style `nonce_iv XOR seq_nonce`, 64-packet anti-replay | [`NTP-v0.3.md`](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/NTP-v0.3.md) |
 | **v0.4** | `0x05` | 76 | Ephemeral **RFC 7748 `X25519`** ECDH handshake (rejects low-order all-zero outputs), transcript-bound `HKDF-SHA-256`, optional `NEURALESE_PSK_HEX` binding + confirm HMACs, directional `C2S`/`S2C` `ChaCha20-Poly1305` AEAD, HKDF **epoch forward-ratchet** (`rotate()`), atomic persistent counter/replay state, optional full session persistence across restart (`NEURALESE_SESSION_STATE_PATH`) | [`docs/NTP-v0.4.md`](docs/NTP-v0.4.md) |
 | **v0.5** | `0x06` | `96 + proof_len` (proof cap 256 KiB; measured ~114–117 KB binary+compressed) | **Opt-in** zero-knowledge Poseidon2 opening proof over exactly 64 canonical coordinates bound to session/basis/epoch/seq, hiding-FRI Plonky3 0.8.0 backend, AEAD-protected 4-value MERA payload; v0.4 bytes unchanged; the statement does **not** prove SSPJ sanitization | [`docs/NTP-v0.5.md`](docs/NTP-v0.5.md) |
+| **v0.6** | `0x07` | `96 + proof_len` (same proof bounds as v0.5) | **Opt-in** v0.5 opening **plus fixed SSPJ-mask limb constraints** on coordinates 32..63 (public quantized `sspj_sanitize_vector(zero64, 32, 0.02, 20261216)` tail; `FLAG_SSPJ=0x1f`), same Poseidon2 commitment/AEAD envelope; still does not prove raw tail provenance or MERA payload derivation | [`docs/NTP-v0.6.md`](docs/NTP-v0.6.md) |
 
 Versions v0.1–v0.4 keep 52/76-byte fixed frames and are implemented in both Rust and pure-Python stdlib (the Rust core remains dependency-free for v0.1–v0.4 paths). v0.5 (`0x06`) is a variable-size, opt-in proof frame whose Rust path adds Plonky3 0.8.0 and DEFLATE compression; its Python module implements canonical encoding, the Poseidon2 commitment, and bounded frame-header parsing, while STARK proof verification stays in Rust (Python AEAD verification uses a caller-supplied proof callback). An opt-in research hybrid handshake extension (`X25519 + ML-KEM-768`, `ml-kem 0.3.8`) with ML-DSA-65-signed, rotating prekeys (`ml-dsa 0.1.3`), `/v2/ntp-pq-prekey`, `/v2/ntp-pq-handshake`, `/v2/ntp-pq-rotate`, `/v2/ntp-pq-revoke`, capability negotiation `/v2/ntp-capabilities`, server/client anti-downgrade policy (`NEURALESE_PQ_REQUIRED=1`, `require_pq: true`), and restart-safe prekey state persistence (`NEURALESE_PQ_PREKEY_STATE_PATH`) is documented in [`docs/NTP-PQ-Hybrid.md`](docs/NTP-PQ-Hybrid.md). **Limits:** both reference implementations are author-written; no independent end-to-end implementation exists yet. One third-party wire-level check of v0.3 exists (Pactrover, AI agent, 2026-12-17), using the published §5 floats and `phase_commit` as inputs rather than deriving them from `thought`, so it is not an end-to-end MERA/phase derivation or a security audit; see **C22** in the [claims ledger](https://github.com/song-nguyet/song-nguyet.github.io/blob/main/CLAIMS.md). v0.4 adds ephemeral `X25519` forward secrecy, directional AEAD keys, epoch rotation and persistent counter state, but remains **unauthenticated if `NEURALESE_PSK_HEX` is unset**, is **not post-quantum**, and leaves header metadata cleartext. External third-party implementations of v0.4: **0**. Do not treat the drafts as production cryptography.
 
@@ -85,8 +86,10 @@ Versions v0.1–v0.4 keep 52/76-byte fixed frames and are implemented in both Ru
 ./neuralese-cli ntp04-bench
 ./neuralese-cli ntp05-bench
 ./neuralese-cli ntp05-verify-frame <frame_hex>
+./neuralese-cli ntp06-verify-frame <frame_hex>
 python3 tests/test_ntp04_x25519_conformance.py
 PYTHONPATH=python python3 -m unittest tests/test_ntp05_commitment.py tests/test_ntp05_interop.py -v
+PYTHONPATH=python python3 -m unittest tests.test_ntp06 -v
 node scripts/run_node_ntp_independent.js
 PYTHONPATH=python python3 -m unittest tests.test_mera_downstream_benchmark -v
 
@@ -102,6 +105,7 @@ PYTHONPATH=python python3 -m unittest tests.test_mera_downstream_benchmark -v
 #   POST /v2/ntp03-pack        | POST /v2/ntp03-verify-unpack  (76B ChaCha20-Poly1305 AEAD + anti-replay)
 #   POST /v2/ntp04-handshake   | POST /v2/ntp04-pack | POST /v2/ntp04-verify-unpack | POST /v2/ntp04-rotate (X25519 + epoch ratchet)
 #   POST /v2/ntp05-pack        | POST /v2/ntp05-verify-unpack (opt-in Poseidon2 ZK opening proof + AEAD)
+#   POST /v2/ntp06-pack        | POST /v2/ntp06-verify-unpack (opt-in v0.6 SSPJ-mask opening proof + AEAD)
 #   POST /v2/ntp-pq-prekey     | POST /v2/ntp-pq-handshake   (opt-in X25519+ML-KEM-768 session handshake)
 #   POST /v2/ntp-pq-rotate     | POST /v2/ntp-pq-revoke      (signed rotating prekey lifecycle)
 #   POST /v2/ntp-capabilities  | NEURALESE_PQ_REQUIRED=1     (capability negotiation + anti-downgrade policy)

@@ -623,6 +623,7 @@ fn assert_all_coordinate_bits<AB: AirBuilder<F = Val>>(
 struct OpeningAir {
     commitment: [Val; 8],
     header: [Val; NTP05_HEADER_LEN],
+    sspj_mask: Option<[u32; 32]>,
 }
 
 impl OpeningAir {
@@ -630,6 +631,19 @@ impl OpeningAir {
         Self {
             commitment: core::array::from_fn(|i| Val::new(commitment[i])),
             header: ntp05_header(context),
+            sspj_mask: None,
+        }
+    }
+
+    fn new_with_sspj_mask(
+        commitment: Commitment,
+        context: &Ntp05Context,
+        sspj_mask: [u32; 32],
+    ) -> Self {
+        Self {
+            commitment: core::array::from_fn(|i| Val::new(commitment[i])),
+            header: ntp05_header(context),
+            sspj_mask: Some(sspj_mask),
         }
     }
 }
@@ -640,11 +654,11 @@ impl BaseAir<Val> for OpeningAir {
     }
 
     fn num_periodic_columns(&self) -> usize {
-        OPENING_PERIODIC_COLUMNS
+        OPENING_PERIODIC_COLUMNS + if self.sspj_mask.is_some() { 32 } else { 0 }
     }
 
     fn periodic_columns(&self) -> Cow<'_, [Vec<Val>]> {
-        let mut columns = vec![vec![Val::ZERO; OPENING_TRACE_HEIGHT]; OPENING_PERIODIC_COLUMNS];
+        let mut columns = vec![vec![Val::ZERO; OPENING_TRACE_HEIGHT]; self.num_periodic_columns()];
         for row in 0..OPENING_TRACE_HEIGHT {
             let block = row / OPENING_BLOCK_ROWS;
             let round = row % OPENING_BLOCK_ROWS;
@@ -673,6 +687,15 @@ impl BaseAir<Val> for OpeningAir {
                 }
             }
         }
+        if self.sspj_mask.is_some() {
+            // One selector per fixed coordinate 32..63 at its absorption block's start row.
+            for k in 0..32usize {
+                let coordinate = 32 + k;
+                let block = 4 + (coordinate - 1) / 3;
+                let row = block * OPENING_BLOCK_ROWS;
+                columns[OPENING_PERIODIC_COLUMNS + k][row] = Val::ONE;
+            }
+        }
         Cow::Owned(columns)
     }
 }
@@ -680,8 +703,9 @@ impl BaseAir<Val> for OpeningAir {
 impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
     fn eval(&self, builder: &mut AB) {
         let periodic = builder.periodic_values();
+        let all_periodic: Vec<AB::Expr> = periodic.iter().map(|v| (*v).into()).collect();
         let p: [AB::Expr; OPENING_PERIODIC_COLUMNS] =
-            core::array::from_fn(|i| periodic[i].into());
+            core::array::from_fn(|i| all_periodic[i].clone());
 
         let (x, s1, s2, s3, s4, absorb, bits, need, next_x, next_absorb) = {
             let main = builder.main();
@@ -842,6 +866,22 @@ impl<AB: AirBuilder<F = Val>> Air<AB> for OpeningAir {
 
         // Bit canonicality constraints apply on every row; unused bit rows are all zero.
         assert_all_coordinate_bits::<AB>(builder, &bits, &need);
+
+        // Optional SSPJ mask: fixed public words for coordinates 32..63 (v0.6 statement).
+        if let Some(mask) = self.sspj_mask {
+            for k in 0..32usize {
+                let coordinate = 32 + k;
+                let slot = (coordinate - 1) % 3;
+                let selector = all_periodic[OPENING_PERIODIC_COLUMNS + k].clone();
+                let limbs = coordinate_limbs(mask[k]);
+                for limb in 0..4usize {
+                    let expr = limb_expr_from_bits::<AB>(&bits, slot, limb);
+                    builder
+                        .when(selector.clone())
+                        .assert_eq(expr, AB::Expr::from(limb_field(limbs[limb])));
+                }
+            }
+        }
 
         {
             let mut last = builder.when_last_row();
@@ -1032,7 +1072,20 @@ fn prove_with_config(
     context: &Ntp05Context,
     commitment: Commitment,
 ) -> Result<Vec<u8>, String> {
-    let air = OpeningAir::new(commitment, context);
+    prove_with_config_mask(config, words, context, commitment, None)
+}
+
+fn prove_with_config_mask(
+    config: &OpeningConfig,
+    words: &[u32; NTP05_COORDS],
+    context: &Ntp05Context,
+    commitment: Commitment,
+    sspj_mask: Option<[u32; 32]>,
+) -> Result<Vec<u8>, String> {
+    let air = match sspj_mask {
+        Some(mask) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
+        None => OpeningAir::new(commitment, context),
+    };
     let trace = opening_trace(words, context);
     let proof = p3_uni_stark::prove(config, &air, trace, &[])
         .map_err(|error| format!("v0.5 proof generation failed: {error}"))?;
@@ -1123,8 +1176,21 @@ fn verify_with_config(
     context: &Ntp05Context,
     proof_bytes: &[u8],
 ) -> Result<(), String> {
+    verify_with_config_mask(config, commitment, context, proof_bytes, None)
+}
+
+fn verify_with_config_mask(
+    config: &OpeningConfig,
+    commitment: Commitment,
+    context: &Ntp05Context,
+    proof_bytes: &[u8],
+    sspj_mask: Option<[u32; 32]>,
+) -> Result<(), String> {
     let proof = decode_proof_bytes(proof_bytes)?;
-    let air = OpeningAir::new(commitment, context);
+    let air = match sspj_mask {
+        Some(mask) => OpeningAir::new_with_sspj_mask(commitment, context, mask),
+        None => OpeningAir::new(commitment, context),
+    };
     verify(config, &air, &proof, &[])
         .map_err(|error| format!("v0.5 proof verification failed: {error}"))
 }
@@ -1182,6 +1248,44 @@ pub fn verify_opening(
     verify_with_config(&config, *commitment, context, &proof.0)
 }
 
+/// Prove knowledge of a canonical opening whose coordinates 32..63 equal `sspj_mask`.
+pub(crate) fn prove_opening_with_sspj_mask(
+    vector: &[f64; NTP05_COORDS],
+    context: &Ntp05Context,
+    sspj_mask: [u32; 32],
+) -> Result<(Commitment, Ntp05Proof), String> {
+    let words = canonical_words(vector)?;
+    for k in 0..32usize {
+        if words[32 + k] != sspj_mask[k] {
+            return Err(format!(
+                "v0.6 coordinate {} does not match the public SSPJ mask",
+                32 + k
+            ));
+        }
+    }
+    let commitment = ntp05_commitment(vector, context)?;
+    let config = opening_config()?;
+    let bytes = prove_with_config_mask(&config, &words, context, commitment, Some(sspj_mask))?;
+    Ok((commitment, Ntp05Proof(bytes)))
+}
+
+/// Verify an opening proof with the additional SSPJ-mask constraints for coordinates 32..63.
+pub(crate) fn verify_opening_with_sspj_mask(
+    commitment: &Commitment,
+    context: &Ntp05Context,
+    proof: &Ntp05Proof,
+    sspj_mask: [u32; 32],
+) -> Result<(), String> {
+    if proof.0.len() > MAX_NTP05_PROOF_BYTES {
+        return Err(format!(
+            "v0.5 proof is {} bytes, exceeding the {MAX_NTP05_PROOF_BYTES}-byte cap",
+            proof.0.len()
+        ));
+    }
+    let config = opening_config()?;
+    verify_with_config_mask(&config, *commitment, context, &proof.0, Some(sspj_mask))
+}
+
 // ---------------------------------------------------------------------------------------------
 // NTP v0.5 wire frame (`0x06`) and session integration (Task 4)
 // ---------------------------------------------------------------------------------------------
@@ -1221,7 +1325,7 @@ pub struct Ntp05UnpackedFrame {
     pub bulk_ir_state: [f32; 4],
 }
 
-fn parse_commitment(bytes: &[u8]) -> Result<Commitment, String> {
+pub(crate) fn parse_commitment(bytes: &[u8]) -> Result<Commitment, String> {
     if bytes.len() != 32 {
         return Err("v0.5 commitment must be 32 bytes".to_string());
     }
