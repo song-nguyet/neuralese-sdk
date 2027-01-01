@@ -820,6 +820,144 @@ impl Ntp04Session {
         Ok(())
     }
 
+    /// Atomically persists full confirmed session state (role, IDs, counters/replay window,
+    /// epoch secret, and a label hash) with `0o600` permissions and an HMAC-SHA-256 tag.
+    ///
+    /// The file contains secret key material (`epoch_secret`); callers must rely on OS file
+    /// permissions/disk protection. The HMAC detects corruption and cross-label substitution,
+    /// not an attacker who can read and rewrite the file.
+    pub fn save_session_state(&self, path: &Path, session_label: &str) -> Result<(), String> {
+        const MAGIC: &[u8; 4] = b"N04S";
+        const VERSION: u8 = 1;
+        const BODY_LEN: usize = 4 + 1 + 1 + 1 + 2 + 2 + 8 + 8 + 8 + 8 + 1 + 32 + 32;
+        const TOTAL_LEN: usize = BODY_LEN + 32;
+        let mut body = Vec::with_capacity(TOTAL_LEN);
+        body.extend_from_slice(MAGIC);
+        body.push(VERSION);
+        body.push(match self.role {
+            Role::Client => 0,
+            Role::Server => 1,
+        });
+        body.push(self.auth_mode);
+        body.extend_from_slice(&self.session_id.to_le_bytes());
+        body.extend_from_slice(&self.epoch.to_le_bytes());
+        body.extend_from_slice(&self.basis_id.to_le_bytes());
+        body.extend_from_slice(&self.send_seq.to_le_bytes());
+        body.extend_from_slice(&self.recv_window.highest_seq.to_le_bytes());
+        body.extend_from_slice(&self.recv_window.bitmap.to_le_bytes());
+        body.push(u8::from(self.recv_window.initialized));
+        body.extend_from_slice(&sha256(session_label.as_bytes()));
+        body.extend_from_slice(&self.epoch_secret);
+        if body.len() != BODY_LEN {
+            zeroize_bytes(&mut body);
+            return Err("internal session state length mismatch".to_string());
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&hkdf_expand_sha256(
+            &self.epoch_secret,
+            b"NTPv0.4-SessionState-MAC-v1",
+            32,
+        ));
+        let mac = hmac_sha256(&key, &body);
+        zeroize_bytes(&mut key);
+        body.extend_from_slice(&mac);
+        let res = atomic_write_private_file(path, &body);
+        zeroize_bytes(&mut body);
+        res
+    }
+
+    /// Strictly loads a full session state file created by `save_session_state`, verifying the
+    /// exact length, magic/version, label hash, field validity, and HMAC-SHA-256 tag.
+    pub fn load_session_state(path: &Path, expected_label: &str) -> Result<Self, String> {
+        const MAGIC: &[u8; 4] = b"N04S";
+        const VERSION: u8 = 1;
+        const BODY_LEN: usize = 4 + 1 + 1 + 1 + 2 + 2 + 8 + 8 + 8 + 8 + 1 + 32 + 32;
+        const TOTAL_LEN: usize = BODY_LEN + 32;
+        let mut raw = fs::read(path).map_err(|e| e.to_string())?;
+        if raw.len() != TOTAL_LEN {
+            zeroize_bytes(&mut raw);
+            return Err(format!(
+                "session state length {} != {TOTAL_LEN}",
+                raw.len()
+            ));
+        }
+        if &raw[0..4] != MAGIC {
+            zeroize_bytes(&mut raw);
+            return Err("invalid session state magic".to_string());
+        }
+        if raw[4] != VERSION {
+            zeroize_bytes(&mut raw);
+            return Err(format!("unsupported session state version {}", raw[4]));
+        }
+        let role_byte = raw[5];
+        let auth_mode = raw[6];
+        let offset = 7usize;
+        let session_id = u16::from_le_bytes([raw[offset], raw[offset + 1]]);
+        let epoch = u16::from_le_bytes([raw[offset + 2], raw[offset + 3]]);
+        let basis_id = u64::from_le_bytes(raw[offset + 4..offset + 12].try_into().unwrap());
+        let send_seq = u64::from_le_bytes(raw[offset + 12..offset + 20].try_into().unwrap());
+        let recv_highest = u64::from_le_bytes(raw[offset + 20..offset + 28].try_into().unwrap());
+        let recv_bitmap = u64::from_le_bytes(raw[offset + 28..offset + 36].try_into().unwrap());
+        let recv_init_byte = raw[offset + 36];
+        let label_hash: [u8; 32] = raw[offset + 37..offset + 69].try_into().unwrap();
+        let epoch_secret: [u8; 32] = raw[offset + 69..offset + 101].try_into().unwrap();
+        let mac_expected: [u8; 32] = raw[offset + 101..offset + 133].try_into().unwrap();
+        if offset + 133 != TOTAL_LEN {
+            zeroize_bytes(&mut raw);
+            return Err("internal session state offset mismatch".to_string());
+        }
+        if !constant_time_eq_32(&label_hash, &sha256(expected_label.as_bytes())) {
+            zeroize_bytes(&mut raw);
+            return Err("session state label hash mismatch".to_string());
+        }
+        let role = match role_byte {
+            0 => Role::Client,
+            1 => Role::Server,
+            _ => {
+                zeroize_bytes(&mut raw);
+                return Err("invalid session state role".to_string());
+            }
+        };
+        if auth_mode > 1 || recv_init_byte > 1 {
+            zeroize_bytes(&mut raw);
+            return Err("invalid session state flag byte".to_string());
+        }
+        let mut key = [0u8; 32];
+        key.copy_from_slice(&hkdf_expand_sha256(
+            &epoch_secret,
+            b"NTPv0.4-SessionState-MAC-v1",
+            32,
+        ));
+        let mac_actual = hmac_sha256(&key, &raw[..BODY_LEN]);
+        zeroize_bytes(&mut key);
+        if !constant_time_eq_32(&mac_expected, &mac_actual) {
+            zeroize_bytes(&mut raw);
+            return Err("session state MAC verification failed".to_string());
+        }
+        let (s_dir, r_dir) = match role {
+            Role::Client => (Direction::C2S, Direction::S2C),
+            Role::Server => (Direction::S2C, Direction::C2S),
+        };
+        let mut recv_window = Ntp02ReplayWindow::new();
+        recv_window.highest_seq = recv_highest;
+        recv_window.bitmap = recv_bitmap;
+        recv_window.initialized = recv_init_byte == 1;
+        let sess = Self {
+            role,
+            session_id,
+            basis_id,
+            auth_mode,
+            epoch,
+            send_seq,
+            recv_window,
+            epoch_secret,
+            send_keys: DirKeys::derive(&epoch_secret, s_dir),
+            recv_keys: DirKeys::derive(&epoch_secret, r_dir),
+        };
+        zeroize_bytes(&mut raw);
+        Ok(sess)
+    }
+
     pub fn summary_hex(&self) -> String {
         format!(
             "sid={} ep={} auth={} send_seq={} key_fp={}",
@@ -1320,6 +1458,82 @@ mod tests {
         let no_mac = good.split(",\"mac_hex\"").next().unwrap().to_string() + "}\n";
         fs::write(&path, no_mac).unwrap();
         assert!(srv2.load_counter_state(&path).unwrap_err().contains("mac_hex"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn full_session_state_roundtrips_restores_replay_and_rejects_tamper() {
+        let (c_nonce, s_nonce, c_priv, s_priv) = ref_keys();
+        let c_pub = x25519_public_key(&c_priv);
+        let s_pub = x25519_public_key(&s_priv);
+        let psk = b"test-session-state-psk";
+        let (mut cli, _) = Ntp04Session::from_handshake(
+            Role::Client, &c_priv, &s_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        )
+        .unwrap();
+        let (mut srv, _) = Ntp04Session::from_handshake(
+            Role::Server, &s_priv, &c_pub, &c_nonce, &s_nonce, DEFAULT_BASIS_DESCRIPTOR, psk,
+        )
+        .unwrap();
+        let thought: Vec<f64> = (0..64).map(|i| (i as f64 * 0.07).sin()).collect();
+        let f1 = cli.pack_frame(&thought).unwrap();
+        srv.verify_and_unpack(&f1).unwrap();
+        let s2c_1 = srv.pack_frame(&thought).unwrap();
+        cli.verify_and_unpack(&s2c_1).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("ntp04_full_session_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sess.bin");
+        srv.save_session_state(&path, "sess-a").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+
+        // Restored server keeps counters/keys and rejects replay of f1 while accepting f2.
+        let mut srv2 = Ntp04Session::load_session_state(&path, "sess-a").unwrap();
+        assert_eq!(srv2.role, Role::Server);
+        assert_eq!(srv2.session_id, srv.session_id);
+        assert_eq!(srv2.basis_id, srv.basis_id);
+        assert_eq!(srv2.auth_mode, srv.auth_mode);
+        assert_eq!(srv2.epoch, srv.epoch);
+        assert_eq!(srv2.send_seq, srv.send_seq);
+        assert_eq!(srv2.recv_window.highest_seq, srv.recv_window.highest_seq);
+        assert_eq!(srv2.recv_window.bitmap, srv.recv_window.bitmap);
+        assert_eq!(srv2.recv_window.initialized, srv.recv_window.initialized);
+        assert!(srv2.verify_and_unpack(&f1).is_err());
+        let f2 = cli.pack_frame(&thought).unwrap();
+        srv2.verify_and_unpack(&f2).unwrap();
+        let s2c_2 = srv2.pack_frame(&thought).unwrap();
+        cli.verify_and_unpack(&s2c_2).unwrap();
+
+        // Wrong label, corrupt byte, truncation, and trailing bytes are rejected.
+        assert!(Ntp04Session::load_session_state(&path, "sess-b").is_err());
+        let good = fs::read(&path).unwrap();
+        let mut bad = good.clone();
+        bad[20] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        assert!(Ntp04Session::load_session_state(&path, "sess-a").err().unwrap().contains("MAC"));
+        fs::write(&path, &good[..good.len() - 1]).unwrap();
+        assert!(Ntp04Session::load_session_state(&path, "sess-a").is_err());
+        let mut trailing = good.clone();
+        trailing.push(0);
+        fs::write(&path, &trailing).unwrap();
+        assert!(Ntp04Session::load_session_state(&path, "sess-a").is_err());
+
+        // Client side state also round-trips and preserves its role/directions.
+        let cpath = dir.join("cli.bin");
+        cli.save_session_state(&cpath, "sess-a").unwrap();
+        let cli2 = Ntp04Session::load_session_state(&cpath, "sess-a").unwrap();
+        assert_eq!(cli2.role, Role::Client);
+        assert_eq!(cli2.send_seq, cli.send_seq);
+        assert_eq!(cli2.recv_window.highest_seq, cli.recv_window.highest_seq);
+        let mut cli_restored = Ntp04Session::load_session_state(&cpath, "sess-a").unwrap();
+        let f4 = cli_restored.pack_frame(&thought).unwrap();
+        srv2.verify_and_unpack(&f4).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 
