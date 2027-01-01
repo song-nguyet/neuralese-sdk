@@ -2,7 +2,7 @@
   "version": "1.0.0",
   "analysis": {
     "version": 1,
-    "runId": "61c4d178-952b-4948-a075-4381c24b740e",
+    "runId": "4bc8fade-ac17-4c12-9d35-55be6e730f8b",
     "status": "complete",
     "expectedFiles": [
       ".github/workflows/ci.yml",
@@ -175,8 +175,8 @@
       "serde"
     ],
     "description": "NEURALESE-SDK là bộ SDK triển khai khung dây NTP phiên bản v0.1–v0.4 (MAC 64-bit, HMAC-SHA-256-128, ChaCha20-Poly1305 AEAD, bắt tay X25519 và epoch ratchet) cùng các helper commitment/frame-header/AEAD cho v0.5, viết song song bằng Rust thuần và Python thuần. Gói này còn bao gồm Logit Lens, cầu nối kiểm toán Decalogy, trình chạy .safetensors, MCP server, proxy tường lửa HTTP/SSPJ và các vector kiểm thử interop cùng chứng minh hình thức Lean.",
-    "analyzedAt": "2027-01-01T01:12:02.533Z",
-    "gitCommitHash": "1d6eceb4153b3a69d2d99809722a95076b90da82"
+    "analyzedAt": "2027-01-01T01:31:58.856Z",
+    "gitCommitHash": "9665bd9d590b25102c865d0c7e2a65379bf9bcb1"
   },
   "nodes": [
     {
