@@ -25,6 +25,7 @@ jobs:
           PYTHONPATH=python python3 -m unittest tests/test_review_claims.py -v
           PYTHONPATH=python python3 -m unittest tests/test_ntp05_commitment.py -v
           PYTHONPATH=python python3 -m unittest tests/test_ntp05_interop.py -v
+          PYTHONPATH=python python3 -m unittest tests.test_ntp06 -v
           PYTHONPATH=python python3 -m unittest tests/test_ntp04_state_mac.py -v
           PYTHONPATH=python python3 -m unittest tests.test_mera_downstream_benchmark -v
           node --version

@@ -15,6 +15,7 @@ use neuralese_sdk_core::ntp_v02::{
 };
 use neuralese_sdk_core::ntp_v03::{ntp03_pack_frame, ntp03_verify_and_unpack, DEFAULT_NTP03_IKM32, DEFAULT_NTP03_KEY_ID};
 use neuralese_sdk_core::ntp_v04::{Ntp04Session, Role};
+use neuralese_sdk_core::ntp_v06::verify_v06_frame_public;
 use neuralese_sdk_core::ntp_v05::{
     verify_v05_frame_public, MAX_NTP05_PROOF_BYTES, NTP05_COORD_UNIT,
 };
@@ -307,6 +308,28 @@ fn run_ntp05_verify_frame(frame_hex: Option<&String>) -> Result<(), String> {
     Ok(())
 }
 
+fn run_ntp06_verify_frame(frame_hex: Option<&String>) -> Result<(), String> {
+    let hex = frame_hex.ok_or("usage: neuralese-cli ntp06-verify-frame <frame_hex>")?;
+    let frame = neuralese_sdk_core::ntp2_protocol::hex_decode(hex)?;
+    let info = verify_v06_frame_public(&frame)?;
+    let mut commitment_bytes = [0u8; 32];
+    for (i, word) in info.commitment.iter().enumerate() {
+        commitment_bytes[i * 4..(i + 1) * 4].copy_from_slice(&word.to_le_bytes());
+    }
+    println!(
+        "{{\n  \"proof_verified\": true,\n  \"wire_version\": \"0x07\",\n  \"sspj_proven\": true,\n  \"flags\": {},\n  \"session_id\": {},\n  \"basis_id\": \"0x{:016x}\",\n  \"epoch\": {},\n  \"seq\": {},\n  \"proof_len\": {},\n  \"frame_bytes\": {},\n  \"commitment_hex\": \"{}\"\n}}",
+        info.flags,
+        info.context.session_id,
+        info.context.basis_id,
+        info.context.epoch,
+        info.context.seq,
+        info.proof_len,
+        frame.len(),
+        hex_encode(&commitment_bytes)
+    );
+    Ok(())
+}
+
 fn run_verify_all(out_dir: PathBuf) -> Result<(), String> {
     let t0 = Instant::now();
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
@@ -427,6 +450,7 @@ fn main() {
         "ntp04-bench" => run_ntp04_bench(),
         "ntp05-bench" => run_ntp05_bench(),
         "ntp05-verify-frame" => run_ntp05_verify_frame(args.get(2)),
+        "ntp06-verify-frame" => run_ntp06_verify_frame(args.get(2)),
         "serve-proxy" => {
             let addr = args.get(2).map(String::as_str).unwrap_or("127.0.0.1:17890");
             serve_firewall_proxy(addr)

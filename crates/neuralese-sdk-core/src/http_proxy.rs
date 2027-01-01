@@ -53,6 +53,10 @@ use crate::ntp_v05::{
     verify_v05_frame_proof, MAX_NTP05_PROOF_BYTES, NTP05_COORDS, NTP05_FRAME_HEADER_LEN,
     NTP05_TRAILER_LEN,
 };
+use crate::ntp_v06::{
+    verify_v06_frame_proof, MAX_NTP06_PROOF_BYTES, NTP06_COORDS, NTP06_FRAME_HEADER_LEN,
+    NTP06_TRAILER_LEN,
+};
 use crate::pq_hybrid::{
     PqHybridClientOffer, PqHybridPrekeyManager, PQ_CLIENT_OFFER_BYTES,
     PQ_PREKEY_BUNDLE_BYTES, PQ_PREKEY_DEFAULT_TTL_SECS, PQ_SERVER_REPLY_BYTES,
@@ -1591,6 +1595,8 @@ fn is_operational_route(method: &str, route_path: &str) -> bool {
                 | "/v2/ntp-pq-revoke"
                 | "/v2/ntp05-pack"
                 | "/v2/ntp05-verify-unpack"
+                | "/v2/ntp06-pack"
+                | "/v2/ntp06-verify-unpack"
                 | "/v2/ntp2-pack"
                 | "/v2/ntp2-verify-unpack"
                 | "/v2/ntp2-relay"
@@ -4104,6 +4110,264 @@ pub fn handle_http_request_with_state(raw_req: &str, config: &ProxyConfig, state
                     status,
                     tag,
                     &format!("{{\"ntp05_verified\":false,\"proof_verified\":false,\"error\":\"{}\"{extra_field}}}", json_escape(&err_msg)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        }
+    }
+
+
+    if method == "POST" && path == "/v2/ntp06-pack" {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Bad-JSON",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let session_key = match extract_session_key(&headers, &obj) {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Missing-Session",
+                    "{\"error\":\"missing session_id (provide X-Neuralese-Session-Id header or session_id field)\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Bad-Session-Id",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let nums = match json_opt_float_vector(&obj, &["thought", "vector"], 64) {
+            Ok(Some(v)) if v.len() == 64 => v,
+            Ok(Some(v)) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Pack-Rejected",
+                    &format!("{{\"error\":\"v0.6 requires exactly 64 coordinates, got {}\"}}", v.len()),
+                    allowed_origin,
+                    "",
+                );
+            }
+            Ok(None) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Missing-Vector",
+                    "{\"error\":\"missing thought/vector with exactly 64 canonical coordinates\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Pack-Rejected",
+                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let mut vector = [0.0f64; NTP06_COORDS];
+        vector.copy_from_slice(&nums);
+        let res = if let Ok(mut sessions) = state.ntp04_sessions.lock() {
+            match sessions.get_mut(&session_key) {
+                Some(entry) if !entry.confirmed => Err((
+                    "403 Forbidden",
+                    "NTPv0.6-Confirm-Required",
+                    "{\"error\":\"c_confirm required before session activation\",\"c_confirm_required\":true}".to_string(),
+                )),
+                Some(entry) => {
+                    let sess = &mut entry.session;
+                    match sess.pack_v06(&vector) {
+                        Ok(f) => {
+                            if let Err(e) = verify_v06_frame_proof(&f) {
+                                return http_json_response_ext(
+                                    "500 Internal Server Error",
+                                    "NTPv0.6-Internal-Proof-Check",
+                                    &format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                                    allowed_origin,
+                                    "",
+                                );
+                            }
+                                    if let Err(e) = save_ntp04_session_state(state, &session_key, sess) {
+                                        return http_json_response_ext(
+                                            "500 Internal Server Error",
+                                            "State-Persist-Failed",
+                                            &format!("{{\"ntp04_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                                            allowed_origin,
+                                            "",
+                                        );
+                                    }
+                            Ok((sess.session_id, sess.epoch, sess.send_seq, f))
+                        }
+                        Err(e) => Err((
+                            "400 Bad Request",
+                            "NTPv0.6-Pack-Rejected",
+                            format!("{{\"error\":\"{}\"}}", json_escape(&e)),
+                        )),
+                    }
+                }
+                None => Err((
+                    "404 Not Found",
+                    "NTPv0.6-Pack-Rejected",
+                    "{\"error\":\"unknown NTP v0.4/v0.6 session_id\"}".to_string(),
+                )),
+            }
+        } else {
+            Err((
+                "500 Internal Server Error",
+                "NTPv0.6-Pack-Rejected",
+                "{\"error\":\"session lock poisoned\"}".to_string(),
+            ))
+        };
+        match res {
+            Ok((sid, epoch, seq, frame)) => {
+                state.record_audit(config, "/v2/ntp06-pack", "SEALED_NTP06_S2C", frame.len(), 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={sid} ep={epoch} seq={seq}"), "pack");
+                let json = format!(
+                    "{{\"protocol\":\"NTP-frame-v0.6\",\"wire_version\":\"0x07\",\"session_key\":\"{}\",\"session_id\":{},\"epoch\":{},\"seq\":{},\"ntp06_wire_bytes\":{},\"proof_verified\":true,\"frame_hex\":\"{}\"}}",
+                    json_escape(&session_key), sid, epoch, seq, frame.len(), hex_encode(&frame)
+                );
+                return http_json_response_ext("200 OK", "NTPv0.6-Sealed-S2C", &json, allowed_origin, "");
+            }
+            Err((status, tag, body_json)) => {
+                if status.starts_with("403") {
+                    state.record_audit(config, "/v2/ntp06-pack", "C_CONFIRM_REQUIRED", 0, 0, 403, elapsed_ms(started_at), format!("key={session_key} unconfirmed session"), "verify_err");
+                }
+                return http_json_response_ext(status, tag, &body_json, allowed_origin, "");
+            }
+        }
+    }
+
+    if method == "POST" && path == "/v2/ntp06-verify-unpack" {
+        let obj = match parse_json_object(body) {
+            Ok(o) => o,
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Bad-JSON",
+                    &format!("{{\"ntp06_verified\":false,\"proof_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let session_key = match extract_session_key(&headers, &obj) {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Missing-Session",
+                    "{\"ntp06_verified\":false,\"proof_verified\":false,\"error\":\"missing session_id (provide X-Neuralese-Session-Id header or session_id field)\"}",
+                    allowed_origin,
+                    "",
+                );
+            }
+            Err(e) => {
+                return http_json_response_ext(
+                    "400 Bad Request",
+                    "NTPv0.6-Bad-Session-Id",
+                    &format!("{{\"ntp06_verified\":false,\"proof_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                    allowed_origin,
+                    "",
+                );
+            }
+        };
+        let hex = match json_opt_str(&obj, "frame_hex") {
+            Ok(Some(h)) => h,
+            Ok(None) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.6-Missing-Frame", "{\"ntp06_verified\":false,\"proof_verified\":false,\"error\":\"missing frame_hex\"}", allowed_origin, "");
+            }
+            Err(e) => {
+                return http_json_response_ext("400 Bad Request", "NTPv0.6-Bad-JSON", &format!("{{\"ntp06_verified\":false,\"proof_verified\":false,\"error\":\"{}\"}}", json_escape(&e)), allowed_origin, "");
+            }
+        };
+        let max_frame_len = NTP06_FRAME_HEADER_LEN + MAX_NTP06_PROOF_BYTES + NTP06_TRAILER_LEN;
+        let res = match hex_decode(hex) {
+            Ok(bytes) => {
+                if bytes.len() > max_frame_len {
+                    Err(("400 Bad Request", "NTPv0.6-Proof-Too-Large", format!("v0.6 frame length {} exceeds bounded maximum {max_frame_len}", bytes.len()), false))
+                } else if let Ok(mut sessions) = state.ntp04_sessions.lock() {
+                    match sessions.get_mut(&session_key) {
+                        Some(entry) if !entry.confirmed => Err((
+                            "403 Forbidden",
+                            "NTPv0.6-Confirm-Required",
+                            "c_confirm required before session activation".to_string(),
+                            true,
+                        )),
+                        Some(entry) => {
+                            let sess = &mut entry.session;
+                            match sess.verify_v06(&bytes) {
+                                Ok(unp) => {
+                                    if let Err(e) = save_ntp04_session_state(state, &session_key, sess) {
+                                        return http_json_response_ext(
+                                            "500 Internal Server Error",
+                                            "State-Persist-Failed",
+                                            &format!("{{\"ntp06_verified\":false,\"proof_verified\":false,\"error\":\"{}\"}}", json_escape(&e)),
+                                            allowed_origin,
+                                            "",
+                                        );
+                                    }
+                                    Ok(unp)
+                                }
+                                Err(e) => Err(("400 Bad Request", "NTPv0.6-Rejected", e, false)),
+                            }
+                        }
+                        None => Err(("404 Not Found", "NTPv0.6-Rejected", "unknown NTP v0.4/v0.6 session_id".to_string(), false)),
+                    }
+                } else {
+                    Err(("500 Internal Server Error", "NTPv0.6-Rejected", "session lock poisoned".to_string(), false))
+                }
+            }
+            Err(e) => Err(("400 Bad Request", "NTPv0.6-Rejected", e, false)),
+        };
+        match res {
+            Ok(unp) => {
+                let Ok(ir) = fmt_json_f32_slice(&unp.bulk_ir_state, 6) else {
+                    return http_json_response_ext("400 Bad Request", "NTPv0.6-Rejected", "{\"ntp06_verified\":false,\"proof_verified\":false,\"error\":\"non-finite bulk_ir_state\"}", allowed_origin, "");
+                };
+                let mut commitment_bytes = [0u8; 32];
+                for (idx, word) in unp.commitment.iter().enumerate() {
+                    commitment_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
+                }
+                state.record_audit(config, "/v2/ntp06-verify-unpack", "DECRYPTED_NTP06_C2S", 0, 0, 200, elapsed_ms(started_at), format!("key={session_key} sid={} ep={} seq={}", unp.context.session_id, unp.context.epoch, unp.context.seq), "verify_ok");
+                let json = format!(
+                    "{{\"ntp06_verified\":true,\"proof_verified\":true,\"wire_version\":\"0x07\",\"session_key\":\"{}\",\"session_id\":{},\"epoch\":{},\"seq\":{},\"basis_id\":\"0x{:016x}\",\"commitment_hex\":\"{}\",\"bulk_ir_state\":[{ir}]}}",
+                    json_escape(&session_key), unp.context.session_id, unp.context.epoch, unp.context.seq, unp.context.basis_id, hex_encode(&commitment_bytes)
+                );
+                return http_json_response_ext("200 OK", "NTPv0.6-Decrypted-C2S", &json, allowed_origin, "");
+            }
+            Err((status, tag, err_msg, confirm_req)) => {
+                let code = if status.starts_with("403") {
+                    403
+                } else if status.starts_with("404") {
+                    404
+                } else if status.starts_with("500") {
+                    500
+                } else {
+                    400
+                };
+                let verdict = if confirm_req { "C_CONFIRM_REQUIRED" } else { "REJECTED" };
+                state.record_audit(config, "/v2/ntp06-verify-unpack", verdict, hex.len() / 2, 0, code, elapsed_ms(started_at), err_msg.clone(), "verify_err");
+                let extra_field = if confirm_req { ",\"c_confirm_required\":true" } else { "" };
+                return http_json_response_ext(
+                    status,
+                    tag,
+                    &format!("{{\"ntp06_verified\":false,\"proof_verified\":false,\"error\":\"{}\"{extra_field}}}", json_escape(&err_msg)),
                     allowed_origin,
                     "",
                 );
@@ -8123,6 +8387,103 @@ mod tests {
         fs::write(&sess_file, &good[..good.len() - 1]).unwrap();
         assert!(ProxyState::load_or_new_with_redact(None, None, &cfg).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn test_ntp06_http_pack_verify_spj_mask_and_replay() {
+        let cfg = auth_config("tok-ntp06");
+        let psk = b"unit-test-psk-20261225";
+        let st = ProxyState::default();
+        let (c_priv, c_pub, c_nonce) = test_client_keypair(0x56);
+        let hs = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-handshake HTTP/1.1\r\nAuthorization: Bearer tok-ntp06\r\nX-Neuralese-Session-Id: sess-ntp06\r\n\r\n{{\"c_pub_hex\":\"{}\",\"c_nonce_hex\":\"{}\"}}",
+                hex_encode(&c_pub),
+                hex_encode(&c_nonce)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(hs.starts_with("HTTP/1.1 200 OK"), "{hs}");
+        let s_pub: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_pub_hex")).unwrap().try_into().unwrap();
+        let s_nonce: [u8; 32] = hex_decode(&extract_json_str(&hs, "s_nonce_hex")).unwrap().try_into().unwrap();
+        let (mut cli, tr_c) = Ntp04Session::from_handshake(
+            Role::Client,
+            &c_priv,
+            &s_pub,
+            &c_nonce,
+            &s_nonce,
+            DEFAULT_BASIS_DESCRIPTOR,
+            psk,
+        )
+        .unwrap();
+        let conf = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp04-confirm HTTP/1.1\r\nAuthorization: Bearer tok-ntp06\r\nX-Neuralese-Session-Id: sess-ntp06\r\n\r\n{{\"c_confirm_hex\":\"{}\"}}",
+                hex_encode(&tr_c.c_confirm)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(conf.starts_with("HTTP/1.1 200 OK"), "{conf}");
+
+        let mut vector = crate::ntp_v06::ntp06_canonical_sspj_vector();
+        for i in 0..32 {
+            vector[i] = (i as f64 - 16.0) * 0.03125;
+        }
+        let vector_json = vector.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>().join(",");
+        let pack = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp06-pack HTTP/1.1\r\nAuthorization: Bearer tok-ntp06\r\nX-Neuralese-Session-Id: sess-ntp06\r\n\r\n{{\"thought\":[{vector_json}]}}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(pack.starts_with("HTTP/1.1 200 OK"), "{pack}");
+        assert!(pack.contains("\"protocol\":\"NTP-frame-v0.6\""), "{pack}");
+        assert!(pack.contains("\"wire_version\":\"0x07\""), "{pack}");
+        assert!(pack.contains("\"proof_verified\":true"), "{pack}");
+        let packed_frame = hex_decode(&extract_json_str(&pack, "frame_hex")).unwrap();
+        assert_eq!(packed_frame[4], crate::ntp_v06::NTP06_WIRE_VERSION);
+        let s2c = cli.verify_v06(&packed_frame).expect("client verifies server v0.6 S2C frame");
+        assert_eq!(s2c.version, crate::ntp_v06::NTP06_WIRE_VERSION);
+
+        let c2s = cli.pack_v06(&vector).expect("client packs v0.6 C2S frame");
+        let c2s_hex = hex_encode(&c2s);
+        let verify = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp06-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-ntp06\r\nX-Neuralese-Session-Id: sess-ntp06\r\n\r\n{{\"frame_hex\":\"{c2s_hex}\"}}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(verify.starts_with("HTTP/1.1 200 OK"), "{verify}");
+        assert!(verify.contains("\"ntp06_verified\":true"), "{verify}");
+        assert!(verify.contains("\"proof_verified\":true"), "{verify}");
+        assert!(verify.contains("\"wire_version\":\"0x07\""), "{verify}");
+        let replay = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp06-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-ntp06\r\nX-Neuralese-Session-Id: sess-ntp06\r\n\r\n{{\"frame_hex\":\"{c2s_hex}\"}}"
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(replay.starts_with("HTTP/1.1 400 Bad Request"), "{replay}");
+
+        // A v0.5 frame is rejected by the v0.6 route.
+        let v05_frame = cli.pack_v05(&vector).expect("client packs v0.5 frame");
+        let cross = handle_http_request_with_state(
+            &format!(
+                "POST /v2/ntp06-verify-unpack HTTP/1.1\r\nAuthorization: Bearer tok-ntp06\r\nX-Neuralese-Session-Id: sess-ntp06\r\n\r\n{{\"frame_hex\":\"{}\"}}",
+                hex_encode(&v05_frame)
+            ),
+            &cfg,
+            &st,
+        );
+        assert!(cross.starts_with("HTTP/1.1 400 Bad Request"), "{cross}");
+        // Independent offline public proof check works too.
+        crate::ntp_v06::verify_v06_frame_proof(&c2s).unwrap();
     }
 
 }
