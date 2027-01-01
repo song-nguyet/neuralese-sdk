@@ -55,6 +55,8 @@ AAD covers `frame[0..64+proof_len]`. Replay-window state is checked/mutated only
 
 There is no offline `ntp07-verify-frame` CLI helper because the payload relation check requires decrypting the session AEAD payload (the proof binds payload words, not just the header).
 
+Python stdlib frame helpers (`python/neuralese_sdk/ntp07.py`) mirror the v0.7 AEAD framing with a caller-supplied proof callback `verify_proof(commitment, context, proof, payload)`: `pack_v07_frame(session, vector, proof)` applies the SSPJ mask, computes the projection payload, seals with an `Ntp04Session`-like session, and advances `send_seq` only on success; `verify_v07_frame(session, frame, verify_proof)` checks header/AEAD/payload canonicality, invokes the callback, and only then mutates the replay window. STARK proving/verification remains Rust-only.
+
 ## 4. Conformance vector
 
 Context `session_id=0xC6A2`, `basis_id=0x46275B69C8950CB6`, `epoch=3`, `seq=9`; vector first 32 values `(i-16)*0.03125`, last 32 = v0.6 SSPJ mask grid values:
@@ -69,6 +71,16 @@ Context `session_id=0xC6A2`, `basis_id=0x46275B69C8950CB6`, `epoch=3`, `seq=9`; 
 - Python: projection matrix shape/bounds, pinned payload vector, changed-coordinate sensitivity.
 - Node: independent JS computation of the 4×64 projection and pinned payload vector against the Rust/Python value.
 - Existing v0.5/v0.6 tests still pass (AIR base width stays 194 columns; the 4 accumulator columns are appended only for v0.7 proofs).
+
+### Benchmark (`ntp07-bench`)
+
+`cargo run --release -p neuralese-cli -- ntp07-bench` measured on the development host (2027-01-01,
+release build; conformance vector first half + SSPJ mask):
+
+- proof blob: **117,415 bytes** (~117.4 KB; cap 256 KiB), total frame **117,511 bytes**;
+- prove + seal: **~186.1 ms**; verify + unpack: **~6.9 ms**;
+- `bulk_projection = [248348048, 375345159, 502342270, 629339381]`;
+- tamper rejection and replay rejection both true.
 
 ## 6. Limits
 

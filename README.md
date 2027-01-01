@@ -88,6 +88,7 @@ Versions v0.1–v0.4 keep 52/76-byte fixed frames and are implemented in both Ru
 ./neuralese-cli ntp05-bench
 ./neuralese-cli ntp05-verify-frame <frame_hex>
 ./neuralese-cli ntp06-bench
+./neuralese-cli ntp07-bench
 ./neuralese-cli ntp06-verify-frame <frame_hex>
 python3 tests/test_ntp04_x25519_conformance.py
 PYTHONPATH=python python3 -m unittest tests/test_ntp05_commitment.py tests/test_ntp05_interop.py -v

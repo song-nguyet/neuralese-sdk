@@ -21,6 +21,7 @@ jobs:
           ./target/release/neuralese-cli ntp04-bench
           ./target/release/neuralese-cli ntp05-bench
           ./target/release/neuralese-cli ntp06-bench
+          ./target/release/neuralese-cli ntp07-bench
           pip install --quiet numpy
           python3 tests/test_ntp04_x25519_conformance.py
           PYTHONPATH=python python3 -m unittest tests/test_review_claims.py -v
