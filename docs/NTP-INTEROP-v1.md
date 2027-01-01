@@ -67,6 +67,31 @@ does not match the manifest, and rejects in-memory corpora that were not loaded 
 commit. Fuzz reports record a config hash, an input-stream hash over generated cases, a detailed
 outcome hash (including per-case input digests), and the source commit so reruns can be compared.
 
+## v0.5–v0.8 deterministic interop corpus
+
+A second frozen deterministic corpus lives in `spec/ntp05plus_interop/vectors_v1.json` with
+`manifest_v1.json`. It pins:
+
+- the 32 v0.6 SSPJ mask words and their derivation from the sanitizer;
+- the v0.7 public 4×64 linear projection matrix and its SHA-256;
+- the v0.8 fixed-point (`2^30`) quantized MERA 4×64 matrix and its SHA-256;
+- the v0.6–v0.8 shared commitment conformance vector and v0.7/v0.8 payload vectors;
+- header accept/reject cases for `0x07`, `0x08`, `0x09` (exact flags `0x1f`);
+- deterministic v0.7 and v0.8 AEAD frames with dummy proofs (`N7B1dummy` / `N8B1dummy`) and
+  callback-verified payload/context/commitment expectations.
+
+Regenerate and run:
+
+```bash
+PYTHONPATH=python python3 scripts/generate_ntp_versions_interop_vectors.py
+PYTHONPATH=python python3 scripts/run_ntp05plus_interop_conformance.py
+PYTHONPATH=python python3 -m unittest tests.test_ntp05plus_interop -v
+```
+
+The Python runner verifies manifest file/canonical hashes and runs 50 deterministic checks. STARK
+proof verification remains a Rust/Plonky3 backend concern and is covered by Rust tests, not this
+deterministic corpus.
+
 ## Independence and badge rule
 
 `ReferencePythonTarget` has `independent = False`. The bundled Rust and Python SDKs are both
