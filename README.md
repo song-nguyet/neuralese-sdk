@@ -133,3 +133,11 @@ PYTHONPATH=python python3 -m unittest tests.test_mera_downstream_benchmark -v
 
 ## License
 MIT License — see [LICENSE](LICENSE).
+
+## JEPA Capsule Adapter (NTPJ1 -> NTP v0.5 -> SSPJ)
+
+`neuralese_sdk.jepa_capsule` validates `artifacts/sample_jepa.ntp` from `jepa-neuralese`, checks the JEPA canonical spectrum health, wraps the latent vector in an NTP v0.5 header/commitment/AEAD frame (transport proof marker; not a zk proof), and routes it through the local SSPJ firewall proxy (`127.0.0.1:17890`).
+
+```bash
+PYTHONPATH=python python3 -m unittest tests.test_jepa_capsule -v
+```

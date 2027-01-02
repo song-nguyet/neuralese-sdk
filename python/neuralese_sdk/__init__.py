@@ -68,6 +68,17 @@ from .ntp05 import (
     verify_v05_frame,
 )
 
+from .jepa_capsule import (
+    DEFAULT_SSPJ_URL,
+    JEPA_CAPSULE_MAGIC,
+    JepaCapsuleError,
+    jepa_capsule_pipeline,
+    load_jepa_capsule,
+    parse_jepa_capsule_bytes,
+    route_through_sspj_proxy,
+    spectral_health,
+    wrap_jepa_capsule,
+)
 from .translator import (
     TRANSLATOR_SCHEMA_VERSION,
     MapFit,
@@ -92,6 +103,9 @@ __all__ = [
     "DEFAULT_NTP02_KEY32",
     "DEFAULT_NTP02_KEY_ID",
     "DEFAULT_NTP03_IKM32",
+    "DEFAULT_SSPJ_URL",
+    "JEPA_CAPSULE_MAGIC",
+    "JepaCapsuleError",
     "DEFAULT_NTP03_KEY_ID",
     "DEFAULT_NTP2_KEY",
     "NTP02_FRAME_LEN",
@@ -117,6 +131,12 @@ __all__ = [
     "TranslatorRegistry",
     "X25519_BASEPOINT",
     "compute_basis_id",
+    "jepa_capsule_pipeline",
+    "load_jepa_capsule",
+    "parse_jepa_capsule_bytes",
+    "route_through_sspj_proxy",
+    "spectral_health",
+    "wrap_jepa_capsule",
     "compute_transcript_hash",
     "decompose_concept_mixture",
     "derive_ntp03_subkeys",
